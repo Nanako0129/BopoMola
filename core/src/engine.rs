@@ -5634,6 +5634,12 @@ impl Engine {
         self.ctrl_punct == 1 || (ms && self.ctrl_punct == 0)
     }
 
+    /// Rule 2's `Ctrl+\` (`、`): every key scheme but 1, in all four layouts. Not in the ASCII state, where it passes on under rule 1 like rule 1m's 11 Ctrl keys
+    /// (docs/spec/keys-and-composition.md §4.1, §9.3).
+    fn is_ctrl_backslash(&self, k: Key, ms: bool) -> bool {
+        !ms && !self.ascii && k.kind == KeyKind::Char && k.ch == '\\' && k.modifiers == MOD_CONTROL
+    }
+
     /// Whether the plain backtick opens the leader where the symbol menu does not take it.
     fn leader_key_on(&self, ms: bool) -> bool {
         self.backtick_key == 2 || (ms && self.backtick_key == 0)
@@ -10520,7 +10526,7 @@ impl Engine {
             return self.handled();
         }
 
-        let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
+        let ctrl_bs = self.is_ctrl_backslash(k, ms);
         // Rule 1: pass through unsupported modifier combinations.
         if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
             return self.passthrough(String::new());
@@ -10698,7 +10704,7 @@ impl Engine {
         if self.key_scheme == 0 && !ms && k.kind == KeyKind::Backspace && m == MOD_OPTION && !self.flypy.is_empty() {
             return self.flypy_delete_previous_word();
         }
-        let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
+        let ctrl_bs = self.is_ctrl_backslash(k, ms);
         // Rule 1: pass through unsupported modifier combinations.
         if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
             return self.passthrough(String::new());
@@ -10706,8 +10712,9 @@ impl Engine {
 
         // In-composition ASCII state (`set_ascii(1)`).
         if self.ascii && self.ascii_on() {
+            // Shift+Space too, as in `dispatch_key` (Shift still held after a capital).
             if k.kind == KeyKind::Space
-                && m == 0
+                && (m == 0 || m == MOD_SHIFT)
                 && self.cands.is_none()
                 && self.pred_sel.is_none()
                 && self.flypy.raw_buf.is_empty()
@@ -12375,7 +12382,7 @@ impl Engine {
             self.forget_highlighted()?;
             return self.handled();
         }
-        let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
+        let ctrl_bs = self.is_ctrl_backslash(k, ms);
         // Key scheme 2: `Ctrl+0` and `Ctrl+1` open the symbol menu like the backtick, so rule 1 does not pass them on (not with an English run or a digit run open: those keep rule 1).
         let menu_ctrl = m == MOD_CONTROL && self.symbol_menu_key(&k) && self.run.is_empty() && self.drun.is_none();
         // Key scheme 1, rule 1m (docs/spec/keys-and-composition.md §4.1.1, step 3): the 6 measured Microsoft Bopomofo
@@ -12486,10 +12493,13 @@ impl Engine {
                 return Ok(self.view(true, out_c.to_string()));
             }
         }
+        // The Space of the ASCII state; in a composition Shift+Space is one too (Shift still held after a capital). Where Shift+Space is the full-width toggle
+        // (key schemes 1 and 2) the rule above has taken it unless a run is open. It never asks the Space preference, which is a plain Space's (§4.1.4).
+        let ascii_space = self.ascii && k.kind == KeyKind::Space && (m == 0 || (m == MOD_SHIFT && !self.composition_empty())) && self.ascii_on();
         // Key scheme 2, full-width state, ASCII state: Space with no run open types a full-width space unit (a run open: Space ends it, as below).
-        if self.ascii && self.fw() && k.kind == KeyKind::Space && m == 0 && self.ascii_on() && self.run.is_empty() && self.cands.is_none() && self.pred_sel.is_none() && self.drun.is_none() {
+        if ascii_space && self.fw() && self.run.is_empty() && self.cands.is_none() && self.pred_sel.is_none() && self.drun.is_none() {
             // docs/spec/keys-and-composition.md §4.1.4: commit mode at the end of a composition commits it and the full-width space.
-            if !self.syls.is_empty() && self.space_commits() {
+            if m == 0 && !self.syls.is_empty() && self.space_commits() {
                 if let Some(r) = self.pref_space_key() {
                     return r;
                 }
@@ -12505,12 +12515,19 @@ impl Engine {
         // invariants.
         // Space with an open run settles the run as a token and types a half-width space unit; with no run open, right after a token unit
         // (English token, space unit, digit token, or a half-width mark of this branch), it types a space unit as rule 16a does after an English token.
-        if self.ascii && k.kind == KeyKind::Space && m == 0 && self.ascii_on() && self.cands.is_none()
+        if ascii_space && self.cands.is_none()
             && self.pred_sel.is_none() && self.drun.is_none()
             && (!self.run.is_empty() || (self.cursor > 0 && self.is_ascii_token(self.cursor - 1)))
         {
             // docs/spec/keys-and-composition.md §4.1.4: commit mode at the end commits; compose mode types the same space unit as below.
-            if let Some(r) = if self.run.is_empty() { self.pref_space_key() } else { self.pref_space_after_run() } {
+            let pref = if m != 0 {
+                None
+            } else if self.run.is_empty() {
+                self.pref_space_key()
+            } else {
+                self.pref_space_after_run()
+            };
+            if let Some(r) = pref {
                 return r;
             }
             let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
@@ -12803,8 +12820,10 @@ impl Engine {
                 return Ok(self.view(true, letter.to_string()));
             }
         }
-        // docs/spec/english-mixed.md §4.1: Shift+letter starts an English run (the letter in upper case, from the keycap and Shift).
-        if is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.shadow_on() {
+        // docs/spec/english-mixed.md §4.1: Shift+letter starts an English run (the letter in upper case, from the keycap and Shift). Not in a vertical window
+        // that opened under key scheme 1: rule 8m eats the key there, English mixing on or off (`candidate_key_ms`).
+        let ms_window = self.cands.as_ref().is_some_and(|c| c.ms && c.vertical);
+        if is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && self.shadow_on() && !ms_window {
             return self.start_run(k.ch.to_ascii_uppercase());
         }
         let zy = if is_char && plain { self.layout.symbol_of(k.ch) } else { None };

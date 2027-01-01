@@ -80,7 +80,8 @@ enum Verdict {
     Better,
     /// The core handles it both times, but it sends text only one of the times (deliberate changes of the core).
     SentDiffers,
-    /// It was the core's and now goes to the app or does nothing, for one of the features an app with an old DLL is without until it restarts.
+    /// It was the core's and now goes to the app or does nothing, for one of the features an app with an old DLL is without until it restarts, or for the one
+    /// key the core itself now eats under every DLL (`eaten_in_the_window`).
     Named,
     Failure,
 }
@@ -111,6 +112,14 @@ fn expands(row: &str, p: Press) -> bool {
     columns && window && !p.ctrl && (p.vk == 0x09 || (p.vk == 0x27 && has(row, "scheme=1") && has(row, "window")))
 }
 
+/// Not a feature an old DLL gives up but a correction of the core, the same under every DLL: with key scheme 1's window open and English mixing on, Shift+letter
+/// closed the window and opened an English run; rule 8m (docs/spec/keys-and-composition.md §4.1.1; K24 of the measured Microsoft keys) eats it. English runs are
+/// the standard layout's with the abbreviation composer off. The DLL of 1.3.0 (protocol 17) clears Caps Lock before it sends the key, so Caps+Shift+letter is
+/// Shift+letter there; the others keep it apart.
+fn eaten_in_the_window(proto: u16, row: &str, p: Press) -> bool {
+    ["window", "scheme=1", "layout=0", "english=1", "abbr=0"].iter().all(|f| has(row, f)) && p.shift && !p.ctrl && (!p.caps || proto == 17) && (0x41..=0x5A).contains(&p.vk)
+}
+
 fn verdict(proto: u16, row: &str, p: Press, was: Cell, now: Cell) -> Verdict {
     use Outcome::{App, Handled, Nothing, Swallowed};
     if ctrl_mark(proto, row, p) && was.outcome == Handled && now.outcome == App && !now.sent {
@@ -125,7 +134,7 @@ fn verdict(proto: u16, row: &str, p: Press, was: Cell, now: Cell) -> Verdict {
         (Handled, Handled) | (App, App) | (Nothing, Nothing) | (Swallowed, Swallowed | Nothing) => Verdict::Same,
         (Swallowed, _) | (Nothing | App, Handled) => Verdict::Better,
         (Handled, App) if starts_english(row, p) => Verdict::Named,
-        (Handled, Nothing) if !was.sent && expands(row, p) => Verdict::Named,
+        (Handled, Nothing) if !was.sent && (expands(row, p) || eaten_in_the_window(proto, row, p)) => Verdict::Named,
         // A key that was taken and did nothing was the core's all the same (→ at the end of a composition): the app would act on it.
         (Handled | Nothing, App) | (Handled | App, Swallowed | Nothing) | (Nothing, Swallowed) => Verdict::Failure,
     }
@@ -415,7 +424,27 @@ fn the_rules_of_the_comparison() {
     check(v(12, &window_1, right, 'h', 'n') == Verdict::Named && v(12, &window, right, 'h', 'n') == Verdict::Failure, "→ under key scheme 1");
     check(v(12, composing, tab, 'h', 'n') == Verdict::Failure && v(12, &composing.replace("layout=0", "layout=2"), tab, 'h', 'n') == Verdict::Named, "no window, no columns");
     check(v(12, &window_1.replace("layout=0", "layout=3"), tab, 'h', 'n') == Verdict::Failure, "nor in the window of Pinyin");
-    for p in presses().into_iter().filter(|p| p.ctrl || !matches!(p.vk, 0x09 | 0x27)) {
-        check(v(12, &window_1, p, 'h', 'n') == Verdict::Failure, "no other key");
+    // Shift and a letter in the window of key scheme 1, with English mixing on: eaten (rule 8m, K24). Every key under every release: these 26, with Caps Lock too
+    // for the DLL that clears it, and no other.
+    for p in presses() {
+        let columns = !p.ctrl && matches!(p.vk, 0x09 | 0x27);
+        let letter = p.shift && !p.ctrl && (0x41..=0x5A).contains(&p.vk);
+        for proto in [12, 17, 18, 19] {
+            let eaten = letter && (!p.caps || proto == 17);
+            check((v(proto, &window_1, p, 'h', 'n') == Verdict::Named) == (columns || eaten), "the letters, Tab and →, and no other key");
+            if columns || !letter {
+                continue;
+            }
+            // Only from taken to nothing with no text: not when it goes to the app, is lost, or sent something.
+            for (a, b) in [('h', 'a'), ('h', 'x'), ('H', 'n'), ('H', 'a'), ('a', 'n'), ('n', 'a'), ('n', 'x'), ('h', 'A')] {
+                check(v(proto, &window_1, p, a, b) == Verdict::Failure, "a letter that is not just eaten");
+            }
+            // Only there: no other state, layout or key scheme, nor where no English run opens.
+            let elsewhere = ["empty", "composition", "syllable"].map(|state| window_1.replace(" window", &format!(" {state}")));
+            let other = [("scheme=1", "scheme=0"), ("layout=0", "layout=1"), ("layout=0", "layout=2"), ("layout=0", "layout=3"), ("english=1", "english=0"), ("abbr=0", "abbr=1")];
+            for row in elsewhere.into_iter().chain(other.map(|(a, b)| window_1.replace(a, b))) {
+                check(row != window_1 && v(proto, &row, p, 'h', 'n') == Verdict::Failure, "a letter anywhere else");
+            }
+        }
     }
 }

@@ -1745,6 +1745,61 @@ fn k24_zhuyin_keys_and_shift_letter_in_a_window() {
     }
 }
 
+/// K24 with English mixing on (the Windows default): the window eats Shift+letter all the same, no English run opens (docs/spec/keys-and-composition.md §4.1.1 rule 8m).
+#[test]
+fn k24_shift_letter_in_a_window_with_english_mixing_on() {
+    let open = |scheme: u32| {
+        let mut e = eng(30, Some(scheme));
+        e.set_english(true).unwrap();
+        let w = open_win(&mut e);
+        (e, w)
+    };
+    for c in 'a'..='z' {
+        let (mut e, w) = open(1);
+        assert!(k(&mut e, sh(c)) == w && k(&mut e, sh(c)) == w, "K24: Shift+{c} is eaten, the window stays");
+        // Nothing was left behind: the window still picks, and the composition takes the next syllable.
+        let o = k(&mut e, Key::ch('2', 0));
+        assert!(o.selected.is_none() && o.preedit == list_of(&lex(30))[1] && o.english_run_utf16_len == 0);
+        assert!(typ(&mut e, "ji3").preedit == format!("{}我", o.preedit));
+        // Key schemes 0 and 2: the window closes and the letter opens a run (docs/spec/english-mixed.md §4.1).
+        for scheme in [0, 2] {
+            let (mut e, w) = open(scheme);
+            let o = k(&mut e, sh(c));
+            assert!(o.handled && o.commit.is_empty() && o.selected.is_none(), "scheme {scheme} Shift+{c}");
+            assert!(o.preedit == format!("{}{}", w.preedit, c.to_ascii_uppercase()) && o.english_run_utf16_len == 1, "scheme {scheme} Shift+{c}");
+        }
+    }
+    // The window's own scheme decides, not the setting changed while it is open.
+    let (mut e, w) = open(1);
+    e.set_key_scheme(0).unwrap();
+    assert!(k(&mut e, sh('a')) == w, "opened under 1, then 0: eaten");
+    let (mut e, _) = open(0);
+    e.set_key_scheme(1).unwrap();
+    let o = k(&mut e, sh('a'));
+    assert!(o.selected.is_none() && o.english_run_utf16_len == 1, "opened under 0, then 1: closes, a run opens");
+    // `set_shift_letter` asks for the keys of a composition, not of a window.
+    for mode in 0..=2 {
+        let (mut e, w) = open(1);
+        e.set_shift_letter(mode).unwrap().unwrap();
+        assert!(k(&mut e, sh('a')) == w, "set_shift_letter({mode})");
+    }
+    // Without a window key scheme 1 is as before: a letter unit in a composition, a run on an empty one.
+    let (mut e, w) = open(1);
+    kk(&mut e, KeyKind::Esc);
+    let o = k(&mut e, sh('a'));
+    assert!(o.preedit == format!("{}A", w.preedit) && o.english_run_utf16_len == 0, "K7");
+    kk(&mut e, KeyKind::Esc);
+    assert!(k(&mut e, sh('a')).english_run_utf16_len == 1, "S0");
+    // Rules 3m-8m are the vertical window's; a horizontal one keeps rule 8 under key scheme 1 too.
+    let mut e = eng(30, Some(1));
+    e.set_english(true).unwrap();
+    e.set_candidate_vertical(false).unwrap();
+    typ(&mut e, "su3");
+    assert!(kk(&mut e, KeyKind::Down).selected == Some(0));
+    let o = k(&mut e, sh('a'));
+    assert!(o.selected.is_none() && o.english_run_utf16_len == 1, "horizontal: rule 8");
+}
+
 #[test]
 fn k24a_shift_comma_and_period_in_a_window() {
     for scheme in SCHEMES {
@@ -2870,4 +2925,103 @@ fn s1_shift_space_respects_latched_window_scheme_and_ascii_composing_shift_lette
     let out2 = k(&mut e2, Key::ch('b', MOD_SHIFT));
     assert!(out2.handled && out2.commit.is_empty());
     assert_eq!(out2.preedit, format!("{base2}aＢ"), "open ASCII run + full_width Shift+b must settle run and insert Ｂ");
+}
+
+// ---------- the ASCII state while composing: Shift+Space, Ctrl+\ ----------
+
+/// 你 typed, then the ASCII state on.
+fn ascii_behind_ni(scheme: u32, english: bool) -> Engine {
+    let mut e = Engine::with_lexicon(Arc::new(Lexicon::parse("ㄋㄧˇ 你 -1.0\n").unwrap()), Layout::Standard);
+    e.set_candidate_vertical(true).unwrap();
+    e.set_key_scheme(scheme).unwrap().unwrap();
+    e.set_english(english).unwrap();
+    assert_eq!(typ(&mut e, "su3").preedit, "你");
+    assert_eq!(e.set_ascii(true).unwrap().preedit, "你");
+    e
+}
+
+/// docs/spec/keys-and-composition.md §9.3: Space with a run open types a space unit, with Shift still held too.
+#[test]
+fn shift_space_in_the_ascii_state_types_the_space() {
+    let shift_space = with_mod(KeyKind::Space, MOD_SHIFT);
+    for scheme in 0..3 {
+        for english in [false, true] {
+            let what = format!("scheme {scheme}, mixing {english}");
+            let mut e = ascii_behind_ni(scheme, english);
+            let mut plain = ascii_behind_ni(scheme, english);
+            assert_eq!(typ(&mut e, "HELLO").preedit, "你HELLO", "{what}");
+            typ(&mut plain, "HELLO");
+            let o = k(&mut e, shift_space);
+            assert!(o == kk(&mut plain, KeyKind::Space), "{what}: field by field the plain Space's");
+            assert!(o.handled && o.commit.is_empty() && o.preedit == "你HELLO " && !e.full_width(), "{what}");
+            assert_eq!(typ(&mut e, "WORLD").preedit, "你HELLO WORLD", "{what}");
+            let sent = kk(&mut e, KeyKind::Enter);
+            assert!(sent.commit == "你HELLO WORLD" && sent.preedit.is_empty(), "{what}");
+
+            // No run open, behind a token: key scheme 0 types the space; under 1 and 2 the key is the full-width toggle (§4.1.1, §4.1.2), which changes nothing shown.
+            let mut e = ascii_behind_ni(scheme, english);
+            typ(&mut e, "HI!");
+            let o = k(&mut e, shift_space);
+            assert!(o.handled && o.commit.is_empty(), "{what}");
+            assert_eq!((o.preedit.as_str(), e.full_width()), if scheme == 0 { ("你HI! ", false) } else { ("你HI!", true) }, "{what}");
+        }
+    }
+    // Nothing composed: the app gets the key under key scheme 0.
+    let mut e = eng(1, Some(0));
+    e.set_ascii(true).unwrap();
+    let o = k(&mut e, shift_space);
+    assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty());
+    // Ctrl, Option, Command or Caps Lock with it: rule 1 passes the key on and the run stays open.
+    for extra in [MOD_CONTROL, MOD_OPTION, MOD_COMMAND, MOD_CAPSLOCK] {
+        let mut e = ascii_behind_ni(0, true);
+        let before = typ(&mut e, "HELLO");
+        let o = k(&mut e, with_mod(KeyKind::Space, MOD_SHIFT | extra));
+        assert!(!o.handled && o == Output { handled: false, ..before }, "mod {extra}");
+    }
+    // The Space preference is a plain Space's (§4.1.4): commit mode does not send on Shift+Space.
+    for behavior in 0..=2 {
+        for scheme in 0..3 {
+            let mut e = ascii_behind_ni(scheme, true);
+            e.set_space_behavior(behavior).unwrap().unwrap();
+            typ(&mut e, "HELLO");
+            let o = k(&mut e, shift_space);
+            assert!(o.commit.is_empty() && o.preedit == "你HELLO ", "scheme {scheme} behavior {behavior}");
+        }
+    }
+    // A shell without the full-width state (`set_full_width_keys(false)`): a space with no run open either.
+    let mut e = ascii_behind_ni(1, true);
+    e.set_full_width_keys(false).unwrap();
+    typ(&mut e, "HELLO");
+    k(&mut e, shift_space);
+    assert!(k(&mut e, shift_space).preedit == "你HELLO  " && !e.full_width());
+}
+
+/// `Ctrl+\` passes on in the ASCII state under every key scheme, as rule 1m's keys do: no `、`, and the run stays open. In Chinese mode it is the scheme's.
+#[test]
+fn ctrl_backslash_passes_on_in_the_ascii_state() {
+    for scheme in 0..3 {
+        for english in [false, true] {
+            for typed in ["", "HELLO", "HI!"] {
+                let what = format!("scheme {scheme}, mixing {english}, {typed:?}");
+                let mut e = ascii_behind_ni(scheme, english);
+                if !typed.is_empty() {
+                    typ(&mut e, typed);
+                }
+                let before = e.set_ascii(true).unwrap();
+                for key in [ctl('\\'), ctl(','), Key::ch('\\', MOD_CONTROL | MOD_SHIFT)] {
+                    let o = k(&mut e, key);
+                    assert!(!o.handled && o == Output { handled: false, ..before.clone() }, "{what}: {} mod {}", key.ch, key.modifiers);
+                }
+                assert_eq!(typ(&mut e, "x").preedit, format!("你{typed}x"), "{what}: the next key goes on as typed");
+            }
+        }
+        // Nothing composed, and back in Chinese mode.
+        let mut e = eng(1, Some(scheme));
+        e.set_ascii(true).unwrap();
+        let o = k(&mut e, ctl('\\'));
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "scheme {scheme}, empty");
+        e.set_ascii(false).unwrap();
+        let o = k(&mut e, ctl('\\'));
+        assert!(o.handled == (scheme != 1) && o.preedit == if scheme == 1 { "" } else { "、" }, "scheme {scheme}, Chinese mode");
+    }
 }

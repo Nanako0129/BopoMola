@@ -475,7 +475,7 @@ impl Engine {
             }
         }
 
-        let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
+        let ctrl_bs = self.is_ctrl_backslash(k, ms);
         // Rule 1: unsupported modifiers pass through.
         if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
             return (false, String::new());
@@ -547,7 +547,7 @@ impl Engine {
             return eaten;
         }
 
-        let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
+        let ctrl_bs = self.is_ctrl_backslash(k, ms);
         // Rule 1: Option, Command, Caps Lock or Control (except Mac Ctrl+\) pass through and change nothing.
         if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
             return (false, String::new());
