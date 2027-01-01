@@ -2574,7 +2574,7 @@ fn run_abbr(args: &[String]) -> Result<(), String> {
 }
 
 /// An error if `out` is a file in one of `folders`, the folders a build reads from, or the model `lm` or a file beside it (a load of the model reads its
-/// side files there), under any name (links resolved): a finished write is renamed over it. An older output is no input: known by its name `own`, a
+/// side files there), by its name or a symbolic link: a finished write is renamed over it. What lies in folders inside them is not looked at. An older output is no input: known by its name `own`, a
 /// broken one too, or under another name by its first bytes `magic`; the model is always one. A folder that cannot be listed stops the build: what is
 /// in it could be the output. `cmd` begins the message, which names no path.
 fn refuse_input(cmd: &str, out: &Path, folders: &[&Path], lm: Option<&Path>, own: &str, magic: &[u8; 8]) -> Result<(), String> {

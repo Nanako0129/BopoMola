@@ -111,6 +111,29 @@ fn an_older_output_is_no_input_and_another_commands_output_is_one() {
     std::fs::remove_dir_all(&d.top).unwrap();
 }
 
+/// A folder that can be entered and not listed: the output could be one of its files. (Whoever may list any folder is not held up by the mode.)
+#[test]
+fn a_folder_that_cannot_be_listed_stops_the_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dirs("unlisted");
+    for (cmd, reads, _, _) in BUILDS {
+        for r in reads {
+            let dir = d.top.join(r);
+            let f = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+            let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+            mode(0o300);
+            let o = std::fs::read_dir(&dir).is_err().then(|| build(&d, cmd, reads, &f));
+            mode(0o755); // before anything can fail: nobody can remove a folder of that mode
+            if let Some(o) = o {
+                let said = said(&o);
+                // The model itself is known without the folder.
+                assert!(o.status.code() == Some(1) && (said.contains("an input folder cannot be listed") || f.ends_with("bigram.sjlm") && said.contains(INPUT)), "{cmd}, {r}: {said}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&d.top).unwrap();
+}
+
 /// The model is an input whatever it is called and whatever it begins with.
 #[test]
 fn a_model_that_looks_like_an_older_output_is_still_an_input() {
