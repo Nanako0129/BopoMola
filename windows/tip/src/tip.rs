@@ -23,7 +23,7 @@ use crate::guard;
 use crate::guids::{CLSID_SHANJIE, DISPLAY_ATTR_ACTIVE, DISPLAY_ATTR_COMPOSING, LANGID_ZH_TW, PROFILE_SHANJIE};
 #[cfg(windows)]
 use crate::keypad;
-use crate::keys::{self, map_key, may_eat, may_eat_either, may_eat_in_mode, EditChord, Key, KeypadNavKey, Mods};
+use crate::keys::{self, map_key, may_eat, may_eat_either, EditChord, Key, KeypadNavKey, Mods};
 #[cfg(windows)]
 use crate::langbar::{self, LangBarButton, LearningPause};
 #[cfg(windows)]
@@ -480,6 +480,10 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError>;
     fn doc_apply_empty_escape(&mut self) -> bool;
     fn insert_passthrough_ascii(&mut self, ch: char, vk: u32, mods: Mods) -> bool;
+    /// The full-width state of this session's context.
+    fn full_width(&self) -> bool;
+    /// English in the full-width state with nothing composed: `full`, or `half` in a field that must not get full-width text, which also ends the state.
+    fn insert_idle_full_width(&mut self, full: char, half: char) -> bool;
     fn note_unhandled_passthrough(&mut self, vk: u32, mods: Mods);
     fn update_last_preedit(&mut self, out: &Out);
     fn capture_ui_action(&mut self, out: &Out, t_out: u64) -> RowAction<S>;
@@ -820,13 +824,13 @@ fn type_ahead<S, P: PendingKeySessionPort<S>>(port: &mut P, mut last: Option<Key
         void_inflight(port);
         return Ahead::Typed(Some(nothing_shown(port.now_us())));
     }
-    // Without the host what is typed in Chinese is lost, as any key then is. English needs no host.
+    // A key typed in Chinese starts a composition of its own where the one before it has ended, and connects again for that. Once one of them did not get
+    // through, the rest is lost, as any key then is: each would wait for the host anew. English needs no host.
     let mut lost = false;
     while let Some(ascii) = port.with_ahead(|q| q.front_ascii()) {
         match switch_comp_mode(port, ascii) {
             ModeSwitch::Same => {}
-            ModeSwitch::Done(a) => last = Some(a),
-            ModeSwitch::Ended(a) => (last, lost) = (Some(a), true),
+            ModeSwitch::Done(a) | ModeSwitch::Ended(a) => last = Some(a),
             ModeSwitch::Pending(a) => return Ahead::Pending(a.or(last)),
         }
         // None when the app took the focus away while it was written to: everything was given up there and then.
@@ -839,7 +843,10 @@ fn type_ahead<S, P: PendingKeySessionPort<S>>(port: &mut P, mut last: Option<Key
             NextKeyOutcome::Applied { applied, .. } => last = Some(applied),
             NextKeyOutcome::EnteredPendingWithUi(a) => return Ahead::Pending(Some(a)),
             NextKeyOutcome::EnteredPendingKeepUi => return Ahead::Pending(None),
-            NextKeyOutcome::Aborted { .. } if !plain => (last, lost) = (Some(nothing_shown(port.now_us())), true),
+            NextKeyOutcome::Aborted { .. } if !plain => {
+                last = Some(nothing_shown(port.now_us()));
+                lost |= !k.ascii;
+            }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough | NextKeyOutcome::Pipelined(_) | NextKeyOutcome::KeepStillPending(_) => {}
         }
     }
@@ -878,11 +885,13 @@ pub(crate) fn settle_before_app_key<S, P: PendingKeySessionPort<S>>(port: &mut P
     if port.keys_in_flight() > 0 {
         let until_ms = wait.then(|| port.now_ms().saturating_add(client::REPLY_MS));
         let (state, last) = reap_inflight(port, until_ms);
-        match state {
+        let last = match state {
             ReapState::StillPending => return SettleFirst::StillPending(last),
             ReapState::Voided => return SettleFirst::Settled,
-            ReapState::Drained | ReapState::Failed | ReapState::ApplyFailed | ReapState::Released => {}
-        }
+            // The composition is gone, and with it a window that an earlier answer opened.
+            ReapState::Failed | ReapState::ApplyFailed => Some(nothing_shown(port.now_us())),
+            ReapState::Drained | ReapState::Released => last,
+        };
         if let Ahead::Pending(a) = type_ahead(port, last) {
             return SettleFirst::StillPending(a);
         }
@@ -1090,7 +1099,10 @@ fn send_after_answers<S, P: PendingKeySessionPort<S>>(
     let composing_or_sel_after = composing_after || sel_after;
 
     if ascii_mode && !composing_or_sel_after {
-        let eaten = if let Some(ch) = keys::passthrough_ascii(vk, mods) {
+        let full_width = if port.full_width() { keys::idle_english_full_width_char(vk, raw_mods) } else { None };
+        let eaten = if let Some((full, half)) = full_width {
+            port.insert_idle_full_width(full, half)
+        } else if let Some(ch) = keys::passthrough_ascii(vk, mods) {
             port.insert_passthrough_ascii(ch, vk, mods)
         } else {
             port.note_unhandled_passthrough(vk, mods);
@@ -1574,6 +1586,7 @@ pub(crate) fn decide_test_key_down(
     full_width: bool,
     live_cfg: Option<ClientConfig>,
     scheme: Option<u8>,
+    window_scheme: Option<u8>,
 ) -> TestKeyDecision {
     if has_pending_key && vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl {
         return TestKeyDecision::Eat;
@@ -1618,7 +1631,8 @@ pub(crate) fn decide_test_key_down(
             key_scheme: scheme.unwrap_or(1),
             ..ClientConfig::default()
         });
-        may_eat_in_mode(&comp_cfg, has_comp || has_pending_key, window, full_width, ascii_mode, k)
+        // Caps Lock went by the scheme of now (`route_caps`); what the core takes with a window open goes by the window's.
+        keys::may_eat_under_window(&comp_cfg, window_scheme, page_keys_open, has_comp || has_pending_key, window, full_width, ascii_mode, k)
     } else {
         match live_cfg {
             Some(cfg) if route_as_s1 => may_eat(&ClientConfig { key_scheme: 1, ..cfg }, false, false, full_width, k),
@@ -2478,6 +2492,8 @@ pub struct TextService {
     last_preedit: RefCell<(Vec<u16>, u32, Option<(u32, u32)>)>,
     /// Where the unfinished Zhuyin syllable lies in `last_preedit`, in UTF-16 units: (start, length). Read through `unfinished_span`.
     last_unfinished: Cell<(u32, u32)>,
+    /// The key scheme that the candidate window on the screen was opened under (`keys::window_scheme`). None without one.
+    window_scheme: Cell<Option<u8>>,
     /// What was typed while keys are in flight and has to wait for their answers.
     typed_ahead: RefCell<TypedAhead>,
     /// `candidate_vertical == 1 && candidate_selected >= 0`: ONLY flag passed to `keys::map_key` for `VK_PRIOR`/`VK_NEXT`.
@@ -2894,6 +2910,7 @@ impl poll::Port for PollSession<'_> {
     }
     fn on_snapshot(&mut self, out: &Out) {
         self.svc.page_keys_open.set(keys::page_keys_open(out));
+        self.svc.note_window(out);
         let comp_ctx = self.svc.comp.borrow().as_ref().map(|c| c.ctx.clone());
         self.svc.set_sel_state(out.candidate_selected >= 0, comp_ctx.as_ref());
         let action = match comp_ctx {
@@ -2971,6 +2988,7 @@ impl TextService {
             comp: RefCell::new(None),
             last_preedit: RefCell::new((Vec::new(), 0, None)),
             last_unfinished: Cell::new((0, 0)),
+            window_scheme: Cell::new(None),
             typed_ahead: RefCell::new(TypedAhead::new()),
             page_keys_open: Cell::new(false),
             sel_open: Cell::new(false),
@@ -3031,6 +3049,9 @@ impl TextService {
     /// so panic unwind or COM `Release` re-entrancy cannot double-borrow `sel_ctx` (SEC-SM-03).
     fn set_sel_state(&self, sel_open: bool, ctx: Option<&ITfContext>) {
         self.sel_open.set(sel_open);
+        if !sel_open {
+            self.window_scheme.set(None);
+        }
         let next = if sel_open && self.comp.try_borrow().ok().is_some_and(|c| c.is_none()) {
             ctx.cloned()
         } else {
@@ -3087,7 +3108,15 @@ impl TextService {
         id
     }
 
+    /// Every answer and every snapshot that is applied, one by one: the settings may have changed between two of them.
+    fn note_window(&self, out: &Out) {
+        if !out.core_error {
+            self.window_scheme.set(keys::window_scheme(self.window_scheme.get(), out, last_key_scheme()));
+        }
+    }
+
     fn record_last_preedit(&self, out: &Out, hl_applied: bool) {
+        self.note_window(out);
         if out.preedit.is_empty() && out.candidate_selected < 0 {
             *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
         } else {
@@ -3265,6 +3294,17 @@ impl TextService {
         let cleared = !removed.is_empty();
         drop(removed);
         cleared
+    }
+
+    /// Zero-IPC pre-gate for idle English full-width (`!open` / `ascii_mode && !composing`) and taskbar
+    /// `toggle_full_width_from_langbar` (`SEC-01`).
+    fn idle_english_fw_pre_gate(&self, ctx: &ITfContext) -> bool {
+        if !appinfo::process_info().is_some_and(|i| !i.privacy_blocked) {
+            return false;
+        }
+        // SAFETY: live `ITfContext`; read-only TSF view/window query (zero `SendMessage`, zero `RefCell` borrows).
+        let edit_kind = unsafe { crate::privacy_gate::classify_context_edit(ctx) };
+        idle_english_fw_pre_gate_ok(true, edit_kind)
     }
 
     /// Returns whether `ctx` (matched by COM identity) is currently full-width under a live
@@ -3770,6 +3810,30 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
         } else {
             self.svc.last_char_kind.set(LastCharKind::Unknown);
             false
+        }
+    }
+    fn full_width(&self) -> bool {
+        self.svc.is_full_width_ctx(self.ctx)
+    }
+    /// As `key_down_idle_english_fw` inserts it, in the session at hand.
+    fn insert_idle_full_width(&mut self, full: char, half: char) -> bool {
+        let allowed = self.svc.idle_english_fw_pre_gate(self.ctx);
+        let mut kind = self.svc.last_char_kind.get();
+        match doc::insert_idle_english_fw_char(self.ec, self.ctx, if allowed { full } else { half }, half, &mut kind) {
+            Ok(blocked) => {
+                self.svc.last_char_kind.set(kind);
+                if blocked || !allowed {
+                    // A field that has become a password field or cannot be read: half width from now on. The host hears of it outside the session.
+                    let _ = self.svc.set_full_width_ctx(self.ctx, false, None);
+                    client::queue_full_width_clear(self.me);
+                    self.svc.langbar_sync_pending.set(true);
+                }
+                true
+            }
+            Err(_) => {
+                self.svc.last_char_kind.set(LastCharKind::Unknown);
+                false
+            }
         }
     }
     fn note_unhandled_passthrough(&mut self, vk: u32, mods: Mods) {
@@ -5689,17 +5753,6 @@ impl TextService_Impl {
             .try_borrow()
             .ok()
             .and_then(|slot| slot.as_ref().and_then(|b| b.cached_full_width()))
-    }
-
-    /// Zero-IPC pre-gate for idle English full-width (`!open` / `ascii_mode && !composing`) and taskbar
-    /// `toggle_full_width_from_langbar` (`SEC-01`).
-    fn idle_english_fw_pre_gate(&self, ctx: &ITfContext) -> bool {
-        if !appinfo::process_info().is_some_and(|i| !i.privacy_blocked) {
-            return false;
-        }
-        // SAFETY: live `ITfContext`; read-only TSF view/window query (zero `SendMessage`, zero `RefCell` borrows).
-        let edit_kind = unsafe { crate::privacy_gate::classify_context_edit(ctx) };
-        idle_english_fw_pre_gate_ok(true, edit_kind)
     }
 
     /// `OnTestKeyDown` handler for idle English (`!open` or `ascii_mode && !composing`) `Shift+Space`
@@ -8054,6 +8107,7 @@ impl TextService_Impl {
             full_width,
             live_cfg,
             scheme,
+            self.window_scheme.get(),
         ) {
             TestKeyDecision::Eat => {
                 // SAFETY: no preconditions.
@@ -10415,6 +10469,11 @@ mod tests {
         in_flight: VecDeque<PendingKeyMeta>,
         answers: VecDeque<(u64, Out)>,
         connection_fails: bool,
+        /// The connection fails once this many answers were applied.
+        fails_after: Option<usize>,
+        full_width: bool,
+        /// The field gets no full-width text (`insert_idle_full_width`).
+        half_only: bool,
         has_pending_ctx: bool,
         refuses_text: bool,
         /// The field stops taking text once this many answers were applied.
@@ -10482,6 +10541,9 @@ mod tests {
                 in_flight: VecDeque::from([meta]),
                 answers: VecDeque::new(),
                 connection_fails: false,
+                fails_after: None,
+                full_width: false,
+                half_only: false,
                 has_pending_ctx: true,
                 refuses_text: false,
                 refuses_after: None,
@@ -10659,6 +10721,14 @@ mod tests {
             self.inserted_ascii.push(ch);
             true
         }
+        fn full_width(&self) -> bool {
+            self.full_width
+        }
+        fn insert_idle_full_width(&mut self, full: char, half: char) -> bool {
+            self.inserted_ascii.push(if self.half_only { half } else { full });
+            self.full_width &= !self.half_only;
+            true
+        }
         fn note_unhandled_passthrough(&mut self, vk: u32, _mods: Mods) {
             self.unhandled_passthroughs.push(vk);
         }
@@ -10683,7 +10753,7 @@ mod tests {
             if self.in_flight.is_empty() {
                 return ReapResult::NoPending;
             }
-            if self.connection_fails {
+            if self.connection_fails || self.fails_after.is_some_and(|n| self.applied.len() >= n) {
                 self.in_flight.clear();
                 return ReapResult::Failed { timed_out_5s: true };
             }
@@ -11091,6 +11161,68 @@ mod tests {
         let mut port = letters_in_flight(1);
         let _ = english_key(&mut port, 0x4F);
         assert!(process_pending_escape(&mut port) && port.ahead.is_empty());
+    }
+
+    /// `O`, back to Chinese, `ji3`, and the host refuses the switch to English: the composition ends with its text, `O` goes in behind it, and the Zhuyin
+    /// starts a composition of its own. It is lost only when that does not get through either, and then the host is asked once and not for every key.
+    #[test]
+    fn zhuyin_typed_in_a_pause_survives_a_switch_that_failed() {
+        for sent in [true, false] {
+            let mut port = letters_in_flight(1);
+            let shift = Mods { shift: true, ..Mods::default() };
+            assert!(matches!(process_next_key_during_pending(&mut port, 0x4F, shift, true, 9_000), NextKeyOutcome::Pipelined(None)));
+            port.ahead.push_switch(false);
+            for vk in [0x4A, 0x49, 0x33] {
+                assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)));
+            }
+            assert!(port.pipelined.is_empty() && port.ahead.keys.len() == 5);
+            port.set_ascii_reply = Reply::Pass;
+            port.send_reply = if sent { Reply::Out(out_with("我", "", -1, 0, vec![])) } else { Reply::Pass };
+            port.answer(out_with("他", "", -1, 0, vec![]));
+            assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
+            assert_eq!((port.set_ascii_calls.as_slice(), port.inserted_ascii.as_slice()), ([true].as_slice(), ['O'].as_slice()), "sent {sent}");
+            assert_eq!(port.left_text, ["他".encode_utf16().collect::<Vec<u16>>()], "sent {sent}");
+            let keys: String = port.sent_keys.iter().map(|(k, ..)| char::from_u32(k.ch).unwrap()).collect();
+            assert_eq!((keys.as_str(), port.has_comp), if sent { ("ji3", true) } else { ("j", false) });
+            assert!(!port.sent_keys[0].1, "a composition of its own");
+            assert!(port.ahead.is_empty() && !port.comp_ascii);
+        }
+    }
+
+    /// English typed ahead has the width it would have had without the pause, and a field that must not get full-width text gets none.
+    #[test]
+    fn english_typed_in_a_pause_keeps_the_full_width() {
+        let shift = Mods { shift: true, ..Mods::default() };
+        for (full_width, half_only, want) in [(false, false, "OK 1"), (true, false, "ＯＫ　１"), (true, true, "OK 1")] {
+            let mut port = letters_in_flight(1);
+            (port.full_width, port.half_only, port.ascii_wanted) = (full_width, half_only, true);
+            for (vk, mods) in [(0x4F, shift), (0x4B, shift), (0x20, Mods::default()), (0x31, Mods::default())] {
+                assert!(matches!(process_next_key_during_pending(&mut port, vk, mods, true, 9_000), NextKeyOutcome::Pipelined(None)));
+            }
+            port.answer(out_with("", "他", -1, 0, vec![]));
+            assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
+            assert_eq!(port.inserted_ascii.iter().collect::<String>(), want);
+            assert_eq!(port.full_width, full_width && !half_only);
+            assert!(port.sent_keys.is_empty());
+        }
+    }
+
+    /// Ctrl+V: the first answer opened a window, the next one never comes or the app refuses it. The window went with the composition, so the English
+    /// typed ahead goes into the document and not to a host that is not there.
+    #[test]
+    fn a_window_of_an_earlier_answer_does_not_take_the_english_after_a_failure() {
+        for live_open in [false, true] {
+            let mut port = letters_in_flight(2);
+            for vk in [0x4F, 0x4B] {
+                let _ = english_key(&mut port, vk);
+            }
+            (port.fails_after, port.live_sel_open) = (Some(1), live_open);
+            port.answer(out_with("他", "", 0, 1, vec!["他", "她"]));
+            assert!(matches!(settle_before_app_key(&mut port, true), SettleFirst::Settled));
+            assert_eq!((port.applied.len(), port.end_stale_calls), (1, 1));
+            assert_eq!(port.inserted_ascii, ['o', 'k'], "window on the screen before: {live_open}");
+            assert!(port.sent_keys.is_empty() && port.ahead.is_empty() && !port.has_comp);
+        }
     }
 
     /// A chord that the core has no name for waits for the answers like `Ctrl+S` does, and is the app's afterwards: not eaten, whatever the answers left.
@@ -12015,7 +12147,7 @@ mod tests {
             for m in [ctrl_a, caps_ctrl_a] {
                 for full_width in [false, true] {
                     assert!(
-                        decide_test_key_down(0x41, m, false, false, false, false, false, false, full_width, cfg, Some(scheme))
+                        decide_test_key_down(0x41, m, false, false, false, false, false, false, full_width, cfg, Some(scheme), None)
                             == TestKeyDecision::PassUpdateKind,
                         "idle scheme={scheme} fw={full_width} caps={}",
                         m.caps
@@ -12036,7 +12168,7 @@ mod tests {
                     for full_width in [false, true] {
                         for m in [ctrl_a, caps_ctrl_a] {
                             assert!(
-                                decide_test_key_down(0x41, m, has_comp, window, false, has_pending, ascii_mode, false, full_width, cfg, Some(scheme))
+                                decide_test_key_down(0x41, m, has_comp, window, false, has_pending, ascii_mode, false, full_width, cfg, Some(scheme), None)
                                     == expected,
                                 "scheme={scheme} comp={has_comp} win={window} pending={has_pending} ascii={ascii_mode} fw={full_width} caps={}",
                                 m.caps
@@ -12047,16 +12179,16 @@ mod tests {
             }
             // Non-Ctrl+A variants (Alt/Win/Shift) are unaffected by the Ctrl+A rule.
             assert!(
-                decide_test_key_down(0x41, alt_ctrl_a, true, false, false, false, false, false, false, cfg, Some(scheme))
+                decide_test_key_down(0x41, alt_ctrl_a, true, false, false, false, false, false, false, cfg, Some(scheme), None)
                     == TestKeyDecision::PassKeepKind
             );
             assert!(
-                decide_test_key_down(0x41, win_ctrl_a, true, false, false, false, false, false, false, cfg, Some(scheme))
+                decide_test_key_down(0x41, win_ctrl_a, true, false, false, false, false, false, false, cfg, Some(scheme), None)
                     == TestKeyDecision::PassKeepKind
             );
             // The core lets Ctrl+Shift+A go (rule 1), and so does the test: claimed here, an IMM32 host would lose it.
             assert!(
-                decide_test_key_down(0x41, ctrl_shift_a, true, false, false, false, false, false, false, cfg, Some(scheme))
+                decide_test_key_down(0x41, ctrl_shift_a, true, false, false, false, false, false, false, cfg, Some(scheme), None)
                     == TestKeyDecision::PassKeepKind
             );
         }
@@ -12074,7 +12206,7 @@ mod tests {
         let ctrl = Mods { ctrl: true, ..Mods::default() };
         for scheme in [0u8, 1] {
             let cfg = Some(ClientConfig { key_scheme: scheme, ..ClientConfig::default() });
-            let decide = |vk, m, comp, window, pending, ascii| decide_test_key_down(vk, m, comp, window, false, pending, ascii, false, false, cfg, Some(scheme));
+            let decide = |vk, m, comp, window, pending, ascii| decide_test_key_down(vk, m, comp, window, false, pending, ascii, false, false, cfg, Some(scheme), None);
             for caps in [false, true] {
                 let m = Mods { caps, ..ctrl };
                 for ascii in [false, true] {
@@ -12125,6 +12257,36 @@ mod tests {
         }
     }
 
+    /// The settings change from the Microsoft habit to the other one, or back, while a candidate window is open. The core goes on with the window's, and so does
+    /// the decision: `Ctrl+,` is a mark exactly where it was one before. Where an answer does not tell for sure which of the two the core goes by, both count.
+    #[test]
+    fn ctrl_marks_go_by_the_scheme_of_the_open_window() {
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        let decide = |vk, window, upright, layout, now: u8, opened| {
+            let cfg = ClientConfig { key_scheme: now, layout, ctrl_punct_mode: 0, ..ClientConfig::default() };
+            decide_test_key_down(vk, ctrl, true, window, upright, false, false, false, false, Some(cfg), Some(now), opened) == TestKeyDecision::Eat
+        };
+        const COMMA: u32 = 0xBC;
+        const BACKSLASH: u32 = 0xDC;
+        for layout in [0, 1] {
+            assert!(decide(COMMA, true, true, layout, 0, Some(1)) && !decide(BACKSLASH, true, true, layout, 0, Some(1)));
+            assert!(!decide(COMMA, true, true, layout, 1, Some(0)) && decide(BACKSLASH, true, true, layout, 1, Some(0)));
+        }
+        // The same habit, or no window: as the settings say.
+        for now in [0, 1] {
+            for (window, opened) in [(true, Some(now)), (true, None), (false, None), (false, Some(1 - now))] {
+                assert_eq!((decide(COMMA, window, window, 0, now, opened), decide(BACKSLASH, window, window, 0, now, opened)), (now == 1, now == 0));
+            }
+        }
+        // A flat window, which may be the prediction row, and the pinyin layouts, whose window is made anew as one types.
+        for (upright, layout) in [(false, 0), (false, 1), (true, 2), (true, 3)] {
+            for now in [0, 1] {
+                assert!(decide(COMMA, true, upright, layout, now, Some(1 - now)) && decide(BACKSLASH, true, upright, layout, now, Some(1 - now)));
+                assert!(!decide(0x42, true, upright, layout, now, Some(1 - now)), "Ctrl+B is nobody's");
+            }
+        }
+    }
+
     /// Issue #693 and the pause: in English with something composed or in flight, no key that gives text goes to the app, Caps Lock or not.
     #[test]
     fn english_keys_never_pass_an_open_composition() {
@@ -12136,7 +12298,7 @@ mod tests {
                     for (comp, pending) in [(true, false), (true, true), (false, true)] {
                         for vk in (0x30..=0x39).chain(0x41..=0x5A).chain([0x20, 0xBA, 0xBC, 0xBE, 0xBF, 0xC0, 0xDE]) {
                             assert!(
-                                decide_test_key_down(vk, m, comp, false, false, pending, true, false, false, cfg, Some(scheme)) == TestKeyDecision::Eat,
+                                decide_test_key_down(vk, m, comp, false, false, pending, true, false, false, cfg, Some(scheme), None) == TestKeyDecision::Eat,
                                 "scheme {scheme} caps {caps} shift {shift} comp {comp} pending {pending} vk {vk:#x}"
                             );
                         }
@@ -12180,7 +12342,7 @@ mod tests {
         let sel_open = true;
         let cfg = Some(ClientConfig { key_scheme: 1, ..ClientConfig::default() });
         assert!(
-            decide_test_key_down(0x41, Mods { ctrl: true, ..Mods::default() }, true, sel_open, page_keys_open, false, false, false, false, cfg, Some(1))
+            decide_test_key_down(0x41, Mods { ctrl: true, ..Mods::default() }, true, sel_open, page_keys_open, false, false, false, false, cfg, Some(1), None)
                 == TestKeyDecision::Eat
         );
 
@@ -12263,19 +12425,19 @@ mod tests {
 
         // Baseline idle (no PendingKey): Space/Backspace/Enter pass through; 's' needs ready() check.
         assert!(matches!(
-            decide_test_key_down(0x20, plain, false, false, false, false, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x20, plain, false, false, false, false, false, false, false, ms_cfg, None, None),
             TestKeyDecision::PassUpdateKind
         ));
         assert!(matches!(
-            decide_test_key_down(0x08, plain, false, false, false, false, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x08, plain, false, false, false, false, false, false, false, ms_cfg, None, None),
             TestKeyDecision::PassUpdateKind
         ));
         assert!(matches!(
-            decide_test_key_down(0x0D, plain, false, false, false, false, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x0D, plain, false, false, false, false, false, false, false, ms_cfg, None, None),
             TestKeyDecision::PassUpdateKind
         ));
         assert!(matches!(
-            decide_test_key_down(0x53 /* 's' */, plain, false, false, false, false, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x53 /* 's' */, plain, false, false, false, false, false, false, false, ms_cfg, None, None),
             TestKeyDecision::NeedReadyCheck
         ));
 
@@ -12284,7 +12446,7 @@ mod tests {
         for vk in [0x20u32, 0x08, 0x0D, 0x25, 0x27, 0x1B, 0x53, 0x55, 0x33, 0x21, 0x22] {
             assert!(
                 matches!(
-                    decide_test_key_down(vk, plain, false, false, false, true, false, false, false, ms_cfg, None),
+                    decide_test_key_down(vk, plain, false, false, false, true, false, false, false, ms_cfg, None, None),
                     TestKeyDecision::Eat
                 ),
                 "vk {vk:#x} must be eaten during idle PendingKey without calling client::ready()"
@@ -12292,20 +12454,20 @@ mod tests {
         }
         // Even if ascii_mode is toggled, active PendingKey stays Eat (Wait/reap handles K+1 safely).
         assert!(matches!(
-            decide_test_key_down(0x20, plain, false, false, false, true, true, false, false, ms_cfg, None),
+            decide_test_key_down(0x20, plain, false, false, false, true, true, false, false, ms_cfg, None, None),
             TestKeyDecision::Eat
         ));
         // CapsLock, Alt/Win shortcuts, and unmapped keys (F1) still pass through without clobbering last_char_kind.
         assert!(matches!(
-            decide_test_key_down(0x41, Mods { caps: true, ..plain }, false, false, false, true, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x41, Mods { caps: true, ..plain }, false, false, false, true, false, false, false, ms_cfg, None, None),
             TestKeyDecision::PassKeepKind
         ));
         assert!(matches!(
-            decide_test_key_down(0x41, Mods { alt: true, ..plain }, false, false, false, true, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x41, Mods { alt: true, ..plain }, false, false, false, true, false, false, false, ms_cfg, None, None),
             TestKeyDecision::PassKeepKind
         ));
         assert!(matches!(
-            decide_test_key_down(0x70, plain, false, false, false, true, false, false, false, ms_cfg, None),
+            decide_test_key_down(0x70, plain, false, false, false, true, false, false, false, ms_cfg, None, None),
             TestKeyDecision::PassKeepKind
         ));
     }
@@ -12316,7 +12478,7 @@ mod tests {
         let plain = Mods::default();
         let caps = Mods { caps: true, ..plain };
         let ms_cfg = Some(ClientConfig { key_scheme: 1, ..ClientConfig::default() });
-        let d = |vk, m, has_comp, window, pending, live, scheme| decide_test_key_down(vk, m, has_comp, window, false, pending, false, false, false, live, scheme);
+        let d = |vk, m, has_comp, window, pending, live, scheme| decide_test_key_down(vk, m, has_comp, window, false, pending, false, false, false, live, scheme, None);
         // Zhuyin keys: same decision as Caps off (idle -> NeedReadyCheck; composing -> Eat).
         for vk in [0x41u32, 0x31, 0xBC, 0xBE, 0xBF, 0xBD, 0xBA] {
             assert!(d(vk, caps, false, false, false, ms_cfg, Some(1)) == TestKeyDecision::NeedReadyCheck, "idle vk {vk:#x}");
@@ -12361,8 +12523,8 @@ mod tests {
         // In scheme 0 with a live connection, an idle Ctrl+Caps key still passes through.
         assert!(d(0x41, Mods { ctrl: true, ..caps }, false, false, false, s0_cfg, Some(0)) == TestKeyDecision::PassUpdateKind);
         // English mode: passes through (including Ctrl+, with Caps on).
-        assert!(decide_test_key_down(0x41, Mods { shift: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
-        assert!(decide_test_key_down(0xBC, Mods { ctrl: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1)) == TestKeyDecision::PassUpdateKind);
+        assert!(decide_test_key_down(0x41, Mods { shift: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1), None) == TestKeyDecision::PassUpdateKind);
+        assert!(decide_test_key_down(0xBC, Mods { ctrl: true, ..caps }, false, false, false, false, true, false, false, ms_cfg, Some(1), None) == TestKeyDecision::PassUpdateKind);
         // Issue #677: Ctrl+Caps+, and Ctrl+Shift+Caps+1 route to MS Ctrl punctuation under scheme 1 Chinese mode
         // (both live, cold-start, and composing), while respecting `ctrl_punct_mode == 2` and keeping Ctrl+C /
         // Ctrl+Shift+, untouched.
@@ -12845,7 +13007,7 @@ mod tests {
             for shift in [false, true] {
                 for (key_scheme, layout) in [(0, 0), (1, 0), (1, 1), (2, 0)] {
                     let cfg = ClientConfig { key_scheme, layout, ..ClientConfig::default() };
-                    let d = decide_test_key_down(vk, Mods { shift, ..Mods::default() }, true, false, false, false, false, false, false, Some(cfg), Some(key_scheme));
+                    let d = decide_test_key_down(vk, Mods { shift, ..Mods::default() }, true, false, false, false, false, false, false, Some(cfg), Some(key_scheme), None);
                     assert!(matches!(d, TestKeyDecision::Eat), "{vk:#x}, Shift {shift}, key scheme {key_scheme}, layout {layout}");
                 }
             }
@@ -13038,7 +13200,7 @@ mod tests {
                 assert!(preserves_last_char_kind(vk, mods), "bare Ctrl/Alt vk {vk:#x}");
                 for ascii_mode in [false, true] {
                     assert!(
-                        decide_test_key_down(vk, mods, false, false, false, false, ascii_mode, true, false, cfg, None)
+                        decide_test_key_down(vk, mods, false, false, false, false, ascii_mode, true, false, cfg, None, None)
                             == TestKeyDecision::PassKeepKind,
                         "vk {vk:#x} ascii={ascii_mode} must keep LastCharKind::Han"
                     );
@@ -13107,14 +13269,14 @@ mod tests {
         let s1_l1 = Some(ClientConfig { key_scheme: 1, layout: 1, ..ClientConfig::default() });
         let s1_l2 = Some(ClientConfig { key_scheme: 1, layout: 2, ..ClientConfig::default() });
         let s1_l3 = Some(ClientConfig { key_scheme: 1, layout: 3, ..ClientConfig::default() });
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s0_l0, Some(0)) == TestKeyDecision::PassKeepKind);
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l0, Some(1)) == TestKeyDecision::Eat);
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l1, Some(1)) == TestKeyDecision::Eat);
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l2, Some(1)) == TestKeyDecision::PassKeepKind);
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l3, Some(1)) == TestKeyDecision::PassKeepKind);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s0_l0, Some(0), None) == TestKeyDecision::PassKeepKind);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l0, Some(1), None) == TestKeyDecision::Eat);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l1, Some(1), None) == TestKeyDecision::Eat);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l2, Some(1), None) == TestKeyDecision::PassKeepKind);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, false, false, false, s1_l3, Some(1), None) == TestKeyDecision::PassKeepKind);
         // English inside a composition: Caps+Shift+letter is a letter of it (issue #693), not one that the app types in front of it.
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l0, Some(1)) == TestKeyDecision::Eat);
-        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l1, Some(1)) == TestKeyDecision::Eat);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l0, Some(1), None) == TestKeyDecision::Eat);
+        assert!(decide_test_key_down(0x41, caps_shift, true, false, false, false, true, false, false, s1_l1, Some(1), None) == TestKeyDecision::Eat);
 
         // 2. P1-4: process_next_key_during_pending & passthrough_commit_char emit lowercase 'a' for Caps+Shift+a.
         let mut p_k1 = MockTipPort::new(PendingKeyMeta { vk: 0x53, mods: 0, composing_before: true, is_shift_space: false, t_start_us: 100 });
@@ -15588,6 +15750,30 @@ mod tests {
                     svc.deactivate().unwrap();
                 }
             }
+        }
+
+        /// The settings change while a candidate window is open: the core goes on with the key habit that the window was opened with, and so does
+        /// `OnTestKeyDown` until it closes.
+        #[test]
+        fn the_window_keeps_the_scheme_it_was_opened_under() {
+            let _guard = LastConfigGuard(client::last_config());
+            let under = |key_scheme| client::set_test_last_config(Some(ClientConfig { key_scheme, ..ClientConfig::default() }));
+            let svc = ComObject::new(TextService::new());
+            let out = |selected: i32, vertical: u8| Out { candidate_selected: selected, candidate_vertical: vertical, candidates: vec!["我".encode_utf16().collect()], candidate_total: 1, preedit: "我".encode_utf16().collect(), ..empty_out() };
+            under(1);
+            svc.record_last_preedit(&out(0, 1), true);
+            assert_eq!(svc.window_scheme.get(), Some(1));
+            under(0);
+            svc.record_last_preedit(&out(0, 1), true);
+            assert_eq!(svc.window_scheme.get(), Some(1), "still the same window");
+            svc.note_window(&Out { core_error: true, ..empty_out() });
+            assert_eq!(svc.window_scheme.get(), Some(1), "an answer that did nothing");
+            svc.record_last_preedit(&out(-1, 0), true);
+            assert_eq!(svc.window_scheme.get(), None, "closed by an answer");
+            svc.record_last_preedit(&out(0, 1), true);
+            assert_eq!(svc.window_scheme.get(), Some(0), "the next one is opened under what holds then");
+            svc.set_sel_state(false, None);
+            assert_eq!(svc.window_scheme.get(), None, "closed from here");
         }
 
         /// A `waiting_service` with `OK` typed ahead in English, in an app whose document takes text.

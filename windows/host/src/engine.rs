@@ -5146,6 +5146,74 @@ pub(crate) mod tests {
         }
     }
 
+    /// The settings change the key scheme while a candidate window is open (`apply_settings_in_place`): the core keeps the window to the scheme it was opened
+    /// under, so `Ctrl+,` still is a mark there, or still is none, and the text service has to say the same in `OnTestKeyDown` (`keys::window_scheme`). In all
+    /// layouts, both ways, upright and flat windows, for every choice of the Ctrl marks, and after more keys in the same window. What the core takes is always
+    /// claimed; what it lets go is let go where an answer tells which scheme it goes by (`keys::may_eat_under_window`).
+    #[test]
+    fn ctrl_chords_follow_the_scheme_the_window_was_opened_under() {
+        use crate::keys::{map_key, may_eat_in_mode, may_eat_under_window, window_scheme, Mods};
+        use crate::testkit::{chr, kind, Direct, Snap, DOWN, ESC};
+
+        let out = |s: &Snap| Out { candidate_selected: s.selected, candidate_vertical: s.vertical, ..empty_out(true) };
+        // , . ; ' [ ] \ 1 / b
+        let vks = [0xBC, 0xBE, 0xBA, 0xDE, 0xDB, 0xDD, 0xDC, 0x31, 0xBF, 0x42];
+        // How often the scheme of now would have said something else than the window's, either way.
+        let (mut more, mut less) = (0, 0);
+        // Claimed and let go: where an answer does not tell.
+        let mut for_nothing = 0;
+        for (layout, typed) in [(0u8, "su3cl3"), (1, "ne3hz3"), (2, "nihk"), (3, "nihao")] {
+            for (from, vertical) in [(0u8, false), (0, true), (1, false), (1, true)] {
+                let to = 1 - from;
+                for ctrl_punct_mode in 0..=2 {
+                    let s = Settings { key_scheme: from, layout, candidate_vertical: vertical, ctrl_punct_mode: Some(ctrl_punct_mode), rerank: false, prediction: false, ..Settings::default() };
+                    let core = Direct::with_settings(&s);
+                    let cfg = Settings { key_scheme: to, ..s }.to_client_config(2, 0, LEARNING_STATUS_UNAVAILABLE);
+                    // The window as it is, after it was moved in, after typing on (in the pinyin layouts it stays open then), and after it closed.
+                    for then in [&[][..], &[kind(DOWN)], &[kind(DOWN), kind(DOWN)], &[chr('n'), chr('i')], &[kind(ESC)]] {
+                        for (vk, shift) in vks.into_iter().flat_map(|vk| [(vk, false), (vk, true)]) {
+                            core.reset();
+                            let scheme = |n: u8| {
+                                // SAFETY: a live engine of this test.
+                                check(unsafe { snap(|o| core_ffi::shanjie_engine_set_key_scheme(core.0, u32::from(n), o)) }, "the scheme is set");
+                            };
+                            scheme(from);
+                            let mut latched = None;
+                            let mut last = None;
+                            for k in typed.chars().map(chr).chain([kind(DOWN)]) {
+                                let o = core.key(k);
+                                latched = window_scheme(latched, &out(&o), Some(from));
+                                last = Some(o);
+                            }
+                            check(last.as_ref().is_some_and(|o| o.selected >= 0) && latched == Some(from), "the window is open");
+                            scheme(to);
+                            for k in then {
+                                let o = core.key(*k);
+                                latched = window_scheme(latched, &out(&o), Some(to));
+                                last = Some(o);
+                            }
+                            let Some(before) = last.filter(|o| !o.preedit.is_empty()) else { continue };
+                            let window = before.selected >= 0;
+                            let Some(k) = map_key(vk, Mods { shift, ctrl: true, ..Mods::default() }, false) else { continue };
+                            let o = core.key(k);
+                            let takes = o.handled || !o.commit.is_empty();
+                            let what = format!("layout {layout} scheme {from} to {to} vertical {vertical} cp {ctrl_punct_mode} then {} vk {vk:#x} shift {shift}", then.len());
+                            let eat = may_eat_under_window(&cfg, latched, window && before.vertical == 1, true, window, false, false, k);
+                            let told = !window || (vertical && layout <= 1);
+                            check(eat == takes || (eat && !told), &format!("{what}: the core takes it: {takes}"));
+                            for_nothing += usize::from(eat && !takes);
+                            let now = may_eat_in_mode(&cfg, true, window, false, false, k);
+                            more += usize::from(takes && !now);
+                            less += usize::from(!takes && now);
+                        }
+                    }
+                }
+            }
+        }
+        println!("taken where the scheme of now lets go: {more}, let go where it takes: {less}, claimed for nothing: {for_nothing}");
+        check(more > 100 && less > 100, "the window's scheme mattered both ways");
+    }
+
     #[test]
     fn may_eat_pinyin_matches_core() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};

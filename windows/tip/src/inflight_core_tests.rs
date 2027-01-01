@@ -588,6 +588,12 @@ impl PendingKeySessionPort<()> for App {
         self.sent.push(vec![ch as u16]);
         true
     }
+    fn full_width(&self) -> bool {
+        false
+    }
+    fn insert_idle_full_width(&mut self, _full: char, _half: char) -> bool {
+        unreachable!()
+    }
     fn note_unhandled_passthrough(&mut self, _vk: u32, _mods: Mods) {}
     fn update_last_preedit(&mut self, _out: &Out) {}
     fn capture_ui_action(&mut self, out: &Out, _t_out: u64) -> RowAction<()> {

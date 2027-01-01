@@ -305,6 +305,29 @@ pub fn may_eat_in_mode(cfg: &ClientConfig, composing: bool, window: bool, full_w
     may_eat(cfg, composing, window, full_width, k)
 }
 
+/// The key scheme that the candidate window of the last answer was opened under, after one more answer (`out`) that came with the settings `scheme`. The core
+/// keeps a window to that scheme until it closes, whatever the settings say meanwhile (`Cands::ms`). `latched`: what this said after the answer before; to be
+/// dropped as well when the window goes without an answer. None: no window, or the upright prediction row, which goes by the settings of now.
+pub fn window_scheme(latched: Option<u8>, out: &shanjie_win_proto::Out, scheme: Option<u8>) -> Option<u8> {
+    if out.candidate_selected < 0 || out.candidate_vertical == 2 {
+        return None;
+    }
+    latched.or(scheme)
+}
+
+/// [`may_eat_in_mode`] when the settings changed the key scheme since the candidate window was opened (`window_scheme`). In an upright window of the Zhuyin
+/// layouts the core goes by the window's. Elsewhere an answer does not tell: in double and Hanyu Pinyin the window is made anew, under the settings of now,
+/// with every key that changes the text, and a prediction row that lies flat looks like a window. There a key counts that either of the two takes, because
+/// one that is let go although the core wants it is lost in every app, and one that is claimed for nothing only in an IMM32 app.
+#[allow(clippy::too_many_arguments)]
+pub fn may_eat_under_window(cfg: &ClientConfig, window_scheme: Option<u8>, page_keys_open: bool, composing: bool, window: bool, full_width: bool, ascii_mode: bool, k: Key) -> bool {
+    let under = |key_scheme| may_eat_in_mode(&ClientConfig { key_scheme, ..*cfg }, composing, window, full_width, ascii_mode, k);
+    match window_scheme.filter(|s| window && *s != cfg.key_scheme) {
+        None => under(cfg.key_scheme),
+        Some(opened) => under(opened) || (!(page_keys_open && cfg.layout <= 1) && under(cfg.key_scheme)),
+    }
+}
+
 /// Which keys with `MOD_CONTROL` (without `MOD_CAPS`, not of the numeric keypad) the core takes: its exceptions to rule 1. They follow the settings,
 /// and apart from them every such key is the app's, composing or not. The symbol menu is not looked at here (`may_eat`).
 fn ctrl_key_eaten(cfg: &ClientConfig, ascii_mode: bool, k: Key) -> bool {
