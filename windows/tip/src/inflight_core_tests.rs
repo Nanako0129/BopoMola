@@ -919,6 +919,29 @@ fn a_digit_does_not_pick_from_a_window_hidden_by_a_refused_switch() {
     }
 }
 
+/// The same with an unfinished syllable, and the host is slow to answer the Esc that drops it. What is typed meanwhile comes after the switch there and back:
+/// behind the Esc alone, the second Esc of that switch would take the new syllable for the old one.
+#[test]
+fn what_is_typed_behind_a_slow_esc_survives_the_switch_it_belongs_to() {
+    for (after, want) in [("1", "我ㄅ"), ("su3", "我你"), ("1u3", "我比")] {
+        for (refuses, pause) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut a = App::new(Layout::Standard, false, Vec::new(), None);
+            a.line("ji3s");
+            a.refuses = refuses;
+            a.line("^^");
+            a.refuses = false;
+            assert_eq!(a.close_due, refuses);
+            if pause {
+                a.stall(1_500);
+            }
+            a.line(after);
+            a.settle();
+            assert!(!a.close_due && !a.comp_ascii && a.sent.is_empty());
+            assert_eq!(a.text(), want, "ji3s^^{after}, refuses {refuses}, pause {pause}");
+        }
+    }
+}
+
 /// On the layouts where the core keeps no English inside a composition, the switch sends it, as a lone Shift does.
 #[test]
 fn ctrl_space_sends_the_composition_where_english_cannot_join_it() {

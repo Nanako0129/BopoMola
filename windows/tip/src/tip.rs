@@ -997,7 +997,8 @@ fn pipe_key(k: Key) -> PipeKey {
 /// 4. any other waits for the answers in front of it, `REPLY_MS` for all of them together, and is eaten when they do not come.
 ///
 /// In English mode, or once the mode was switched since the keys in flight were sent, 3 does not apply: what gives text is kept and typed after the
-/// answers (`TypedAhead`), without waiting, and everything else waits as in 4.
+/// answers (`TypedAhead`), without waiting, and everything else waits as in 4. So too while the host is still to hear of a switch there and back (`close_due`):
+/// what it is told then drops an unfinished syllable, which must not be one that was typed since.
 pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     port: &mut P,
     vk: u32,
@@ -1006,7 +1007,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
     t0_us: u64,
 ) -> NextKeyOutcome<S> {
     let (mut state, mut last) = reap_inflight(port, None);
-    if state == ReapState::StillPending && (ascii_mode || port.comp_ascii() || port.with_ahead(|q| !q.is_empty())) {
+    if state == ReapState::StillPending && (ascii_mode || port.comp_ascii() || port.close_due() || port.with_ahead(|q| !q.is_empty())) {
         if type_later(port, vk, raw_mods, ascii_mode, t0_us) {
             return NextKeyOutcome::Pipelined(last);
         }
