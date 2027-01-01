@@ -135,6 +135,9 @@ pub const EV_FOCUS_MOVE: u32 = 114;
 pub const EV_COMP_TERMINATED: u32 = 115;
 /// 116: `ITfTextEditSink::OnEndEdit` on the context of the composition: the time (µs), then `EndEdit::pack`.
 pub const EV_END_EDIT: u32 = 116;
+/// 117: a display attribute has no atom since this `ActivateEx`, which goes on without it (docs/spec/windows-tip.md §3.5, §3.11), written by the DLL only:
+/// `atom_step`, then the `HRESULT`. Both are numbers, not times. Not 47: that one is an activation that failed.
+pub const EV_DISPLAY_ATOM_FAILED: u32 = 117;
 
 /// Where an edit session was asked for (bits 0-7 of the first column of 110 and 111). 1-16: the synchronous write sessions.
 pub mod session_site {
@@ -400,6 +403,15 @@ pub mod doc_apply_site {
     pub const PENDING_REAP: u64 = 5;
 }
 
+/// The first column of event 117 (`EV_DISPLAY_ATOM_FAILED`).
+pub mod atom_step {
+    /// No category manager: `msctf.dll`'s export gave none and `CoCreateInstance` failed. Neither attribute has an atom.
+    pub const CATEGORY_MGR: u64 = 1;
+    /// `RegisterGUID` of the underline, and of the highlight.
+    pub const COMPOSING: u64 = 2;
+    pub const ACTIVE: u64 = 3;
+}
+
 /// The second column of event 72.
 pub mod poll_result {
     pub const SNAPSHOT: u64 = 0;
@@ -645,7 +657,7 @@ mod tests {
         assert!(l == "3\t12\t4000000000000\n");
         assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         assert!(l.matches('\t').count() == 2 && l.matches('\n').count() == 1 && l.ends_with('\n'));
-        for ev in [EV_ACTIVATE, EV_LOAD, EV_KEY, EV_WAIT, EV_LAUNCHED, EV_IO_FAILED, EV_PASS, EV_HOST_APPCONTAINER, EV_HOST_PEAK, EV_CAND_UPDATE, EV_CAND_FIRST, EV_CAND_POS, EV_WARM, EV_WARM_FAILED, EV_KEY_SCHEME, EV_POLL, EV_RERANK_SHOWN, EV_KEY_PENDING, EV_RERANK_RUN, EV_RERANK_SETTING, EV_LEFT_CTX, EV_BUILD_MISMATCH, EV_DOC_APPLY_FAILED, EV_HOST_PRIO, EV_PENDING_KEY, EV_PRED_RUN, EV_TRIM_IDLE, EV_TRIM_LOW_MEM, EV_TRIM_LOW_MEM_DEFERRED, EV_SESSION_FAILED, EV_SESSION_TALLY, EV_SESSION_LATE, EV_FOCUS_MOVE, EV_COMP_TERMINATED, EV_END_EDIT] {
+        for ev in [EV_ACTIVATE, EV_LOAD, EV_KEY, EV_WAIT, EV_LAUNCHED, EV_IO_FAILED, EV_PASS, EV_HOST_APPCONTAINER, EV_HOST_PEAK, EV_CAND_UPDATE, EV_CAND_FIRST, EV_CAND_POS, EV_WARM, EV_WARM_FAILED, EV_KEY_SCHEME, EV_POLL, EV_RERANK_SHOWN, EV_KEY_PENDING, EV_RERANK_RUN, EV_RERANK_SETTING, EV_LEFT_CTX, EV_BUILD_MISMATCH, EV_DOC_APPLY_FAILED, EV_HOST_PRIO, EV_PENDING_KEY, EV_PRED_RUN, EV_TRIM_IDLE, EV_TRIM_LOW_MEM, EV_TRIM_LOW_MEM_DEFERRED, EV_SESSION_FAILED, EV_SESSION_TALLY, EV_SESSION_LATE, EV_FOCUS_MOVE, EV_COMP_TERMINATED, EV_END_EDIT, EV_DISPLAY_ATOM_FAILED] {
             let l = format_line(ev, 0, u64::MAX);
             assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         }
@@ -757,6 +769,14 @@ mod tests {
         // 113 is kept for the outcome of a deferred write.
         assert_eq!([EV_SESSION_FAILED, EV_SESSION_TALLY, EV_SESSION_LATE, EV_FOCUS_MOVE, EV_COMP_TERMINATED, EV_END_EDIT], [110, 111, 112, 114, 115, 116]);
         assert_eq!(EV_KEY_SESSION_REFUSED, 45, "the older event stays as it is");
+    }
+
+    #[test]
+    fn a_missing_atom_has_its_own_code_and_an_activation_that_failed_keeps_its() {
+        assert_eq!((EV_DISPLAY_ATOM_FAILED, EV_ACTIVATE_ADVISE_FAILED), (117, 47));
+        assert_eq!([atom_step::CATEGORY_MGR, atom_step::COMPOSING, atom_step::ACTIVE], [1, 2, 3]);
+        // CO_E_NOTINITIALIZED.
+        assert_line(EV_DISPLAY_ATOM_FAILED, atom_step::CATEGORY_MGR, 0x8004_01F0);
     }
 
     #[test]

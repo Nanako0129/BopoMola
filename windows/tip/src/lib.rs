@@ -9,6 +9,7 @@
 //! `timing` file.
 
 pub mod appinfo;
+mod atoms;
 pub mod candlayout;
 pub mod cjk_spacing;
 pub mod keys;
