@@ -882,6 +882,9 @@ fn a_digit_does_not_pick_from_a_window_hidden_by_a_refused_switch() {
         (Layout::Pinyin, "nihao", "1"),
     ];
     for (layout, before, after) in lines {
+        if layout == Layout::Pinyin && model().is_none() {
+            continue;
+        }
         let run = |refuses: bool, pause: bool| {
             let mut a = App::new(layout, false, Vec::new(), None);
             a.line(before);
