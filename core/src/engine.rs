@@ -1509,11 +1509,11 @@ pub fn effective_fuzzy_for(layout: Layout, flags: u32) -> u32 {
 /// Which trigger of the direct revert fired (docs/spec/english-mixed.md §3.2; tool hook `Engine::english_reverted`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Revert {
-    /// (a) a key over the symbol already in its column.
+    /// (a) a key over the symbol already in its column, or a key that would overflow the record.
     Overwrite,
     /// (b) a key in a column before one that is filled.
     Order,
-    /// (c) a missing syllable, or Space after letters overwrite an initial with only a literal symbol entry.
+    /// (c) a missing syllable, or Space after overwrites leave only a literal initial.
     Missing,
     /// The closing key of a syllable the lexicon has, read as English by the comparison of docs/spec/english-mixed.md §16.
     Auto,
@@ -1814,10 +1814,9 @@ struct Cands {
     /// docs/spec/english-mixed.md §3.3, §5.2: the window of an English token that a revert made (docs/spec/english-mixed.md §3.2); its last item is the
     /// Chinese syllable the keys typed, and this is that syllable's reading (the token's reading is replaced by it when it is chosen).
     zh: Option<String>,
-    /// docs/spec/english-mixed.md §5.7: the list's mixed-word item, its first, as it stands in `list` (the writing, and the English
-    /// token plus its syllables as the length). No lexicon item has that length (the candidate range stops at the token), so the
-    /// pair names the item; a window that has it carries no prediction row items.
-    mixed: Option<(String, usize)>,
+    /// A single token replacing several units: the mixed word (§5.7), or the original English spelling of a
+    /// syllable, possible digits and an English tail (§3.2). No other item spans the English token and its neighbours.
+    combined: Option<(String, usize)>,
     /// docs/spec/prediction.md §5: the prediction row's items the window opened with. They are the first `rows.len()`
     /// entries of `list` (the length field of a list entry cannot mark them). Choosing one whose
     /// reading is longer than or differs from the typed syllables is choosing it from the row; one over exactly those
@@ -1835,7 +1834,7 @@ struct Cands {
 
 impl Cands {
     fn new(list: Vec<(String, usize)>, vertical: bool, ms: bool, win_expand: bool) -> Cands {
-        Cands { list, sel: 0, expanded: false, top: 0, vertical, first: 0, ms, win_expand, short: None, alt: HashMap::new(), zh: None, mixed: None, rows: Vec::new(), dalt: None, anchor_start: None, sym: 0 }
+        Cands { list, sel: 0, expanded: false, top: 0, vertical, first: 0, ms, win_expand, short: None, alt: HashMap::new(), zh: None, combined: None, rows: Vec::new(), dalt: None, anchor_start: None, sym: 0 }
     }
 
     fn scroll(&mut self) {
@@ -2511,6 +2510,9 @@ pub struct Engine {
     /// key replaced in its column included (at most `ENGLISH_RECORD_MAX`). The English text of every revert, Shift+letter and ASCII
     /// run. Recorded and cleared with the shadow; Backspace on the syllable resets it to the shadow's keys.
     typed: String,
+    /// §3.2: uninterrupted alphanumeric keys from an empty composition, for a word split by a tone key.
+    /// Discard on an edit or overflow. Never used to change a Chinese first choice.
+    split_keys: String,
     /// docs/spec/english-mixed.md §1.1, §1.2, §3.2: the triggers of the direct revert (a key over the same column: `set_english_overwrite`; a key out of
     /// column order and a tone key that makes a syllable the lexicon lacks: `set_english_key_order`). Both default on. The
     /// out-of-order trigger (b) fires only while `english_key_order` is on and `english_reversal_guard` is off.
@@ -2583,6 +2585,9 @@ pub struct Engine {
     /// Chinese item. Esc replays such a run as Zhuyin and its token carries the Chinese item of its characters. False whenever there
     /// is no run.
     run_rev: bool,
+    /// §3.1: first uncommitted unit of a long English continuation. Backspace can cross its
+    /// chunk boundaries, but must stop at earlier input or text already sent to the host.
+    long_run_start: Option<usize>,
     /// Digits (docs/spec/english-mixed.md §7): the count table (`digits.tsv`, optional), what is built from it and the model once, the run
     /// of digit-alphabet keys being typed, the keys of the syllable that just closed (docs/spec/english-mixed.md §7.7; `ld_now` is what the current key saw), and
     /// the counters and trace of the simulator and the golden test. All idle unless `digits_active`.
@@ -4206,6 +4211,7 @@ impl Engine {
             english_keep_lower: KeepLowerSet::default(),
             shadow_key: [None; 3],
             typed: String::new(),
+            split_keys: String::new(),
             english_overwrite: true,
             english_key_order: true,
             english_reversal_guard: true,
@@ -4236,6 +4242,7 @@ impl Engine {
             run_ascii: false,
             run_lower: None,
             run_rev: false,
+            long_run_start: None,
             digit_table: None,
             mixed: None,
             mixed_bonus: crate::lm::MIXED_BONUS,
@@ -4301,6 +4308,7 @@ impl Engine {
     /// `refresh()` calls that inside a key.
     fn setting_changed(&mut self) {
         self.mark = None;
+        self.split_keys.clear();
         self.last_short = None;
         self.last_auto = None;
     }
@@ -4826,6 +4834,7 @@ impl Engine {
             self.free.shrink_to_fit();
             self.held.shrink_to_fit();
             self.typed.shrink_to_fit();
+            self.split_keys.shrink_to_fit();
         }
     }
 
@@ -5984,10 +5993,12 @@ impl Engine {
     fn open_run(&mut self, text: String) {
         self.run = text;
         self.run_lower = None;
+        self.long_run_start = None;
     }
 
     /// The run goes; its text as shown.
     fn take_run_shown(&mut self) -> String {
+        self.long_run_start = None;
         let (run, at) = (std::mem::take(&mut self.run), self.run_lower.take());
         match run_as_shown(&run, at) {
             Cow::Owned(shown) => shown,
@@ -5998,6 +6009,7 @@ impl Engine {
     /// The run lost letters at its end: the mark goes with its letter.
     fn trim_run_lower(&mut self) {
         self.run_lower = self.run_lower.filter(|&at| at < self.run.len());
+        if self.run.is_empty() { self.long_run_start = None; }
     }
 
     /// zhen-mixed (docs/spec/english-mixed.md §1.1): the switch, default off. Takes effect only with the standard layout and the
@@ -6559,6 +6571,31 @@ impl Engine {
     fn revert_keys(&mut self, kind: Revert, ch: char) -> Result<Output, EngineError> {
         let text = format!("{}{ch}", self.typed);
         self.revert_to(kind, text, None)
+    }
+
+    /// §3.2: exact E rows only. They start with a letter, so a digit-first record cannot match.
+    fn known_english_keys(&self, keys: &str) -> bool {
+        self.auto_on && self.lm.is_some() && self.auto_table.as_ref().is_some_and(|t| t.has(keys))
+    }
+
+    /// The record of the current syllable forgets the keys a tone already closed. Keep the original
+    /// spelling only while it could be one word. An interrupted or overlong word cannot restart mid-input.
+    fn track_split_word(&mut self, k: Key, start: bool) {
+        if start {
+            self.split_keys.clear();
+            if !self.shadow_on() || !self.auto_on || self.lm.is_none() || self.auto_table.is_none()
+                || !k.ch.is_ascii_lowercase() || self.typed.len() != 1 {
+                return;
+            }
+        } else if self.split_keys.is_empty() {
+            return;
+        }
+        if k.kind == KeyKind::Char && k.modifiers == 0 && k.ch.is_ascii_alphanumeric()
+            && self.split_keys.len() < ENGLISH_RECORD_MAX {
+            self.split_keys.push(k.ch);
+        } else {
+            self.split_keys.clear();
+        }
     }
 
     /// Rule 10 with trigger (c): a missing syllable or an overwritten literal initial reverts. Space (`tone` 0) needs only
@@ -7184,7 +7221,18 @@ impl Engine {
 
     /// A character on the run; the 33rd ends it and starts the next one. Returns what ending sent, if it sent anything.
     fn run_push(&mut self, c: char) -> Result<String, EngineError> {
-        let commit = if self.run.len() == ENGLISH_RUN_MAX { self.end_run()? } else { String::new() };
+        let mut commit = String::new();
+        if self.run.len() == ENGLISH_RUN_MAX {
+            let long = self.long_run_start;
+            commit = self.end_run()?;
+            // end_run can send the entire composition at MAX_SYLLABLES. The new chunk still belongs to
+            // the same word: keep its spelling verbatim and replay its own keys for the Chinese item.
+            if let Some(start) = long {
+                self.long_run_start = Some(if commit.is_empty() { start } else { 0 });
+                self.run_ascii = true;
+                self.run_rev = true;
+            }
+        }
         self.run.push(c);
         self.run_ascii |= self.ascii;
         self.revert_point = None; // the run was changed: no tone moved up
@@ -7305,7 +7353,7 @@ impl Engine {
                 }
                 return self.end_run_then(k);
             }
-            if symbol {
+            if symbol || (self.long_run_start.is_some() && tone.is_some()) {
                 let commit = self.run_push(k.ch)?;
                 return Ok(self.view(true, commit));
             }
@@ -7321,6 +7369,17 @@ impl Engine {
         match k.kind {
             KeyKind::Backspace => {
                 self.run.pop();
+                // At a chunk boundary keep the previous 32 keys active. The very next letter or
+                // tone digit still belongs to this word, even after deleting the entire last chunk.
+                if self.run.is_empty() && self.long_run_start.is_some_and(|start| start < self.cursor) {
+                    let at = self.cursor - 1;
+                    if let Some(chunk) = english_of(&self.syls[at]) {
+                        self.run.push_str(chunk);
+                        self.run_lower = None;
+                        self.cursor = at;
+                        self.remove_syllable(at)?;
+                    }
+                }
                 self.trim_run_lower();
                 self.run_ascii &= !self.run.is_empty();
                 self.run_rev &= !self.run.is_empty();
@@ -7331,6 +7390,7 @@ impl Engine {
             }
             KeyKind::Esc => {
                 let text = std::mem::take(&mut self.run);
+                self.long_run_start = None;
                 self.run_lower = None;
                 self.run_ascii = false;
                 self.revert_point = None;
@@ -7995,7 +8055,8 @@ impl Engine {
         (self.auto_point, self.auto_event) = (None, None);
         // docs/spec/learning.md §8.1: `paused` marks a composition with a key handled while learning was off. A key on an empty
         // composition starts a new one (however the last one emptied: commit, Esc, Backspace), so the mark goes first.
-        if self.composition_empty() {
+        let start = self.composition_empty();
+        if start {
             self.paused = false;
             self.barred.clear();
         }
@@ -8028,12 +8089,18 @@ impl Engine {
         if matches!(&r, Ok(o) if o.commit.is_empty() && (self.noop || self.eaten || !o.handled)) {
             self.reread = self.reread.take().or(reread);
         }
-        // docs/spec/english-mixed.md §6: a key that changes nothing (a key passed on, or an arm that calls `nothing`) leaves the short word's
-        // mark where it was. The one place; a new arm that does nothing calls `nothing` and needs no other line.
+        // docs/spec/english-mixed.md §3.2, §6: a key passed on untouched or marked as a no-op
+        // (including an Option key eaten by rule 1o) preserves both the spelling and the short-word mark.
         if matches!(&r, Ok(o) if o.commit.is_empty() && (self.noop || !o.handled)) {
             self.last_short = self.last_short.take().or(short);
             self.last_auto = self.last_auto.take().or(auto);
             self.pred_chain = chain_before;
+        } else if let Ok(o) = &r {
+            if o.commit.is_empty() {
+                self.track_split_word(k, start);
+            } else {
+                self.split_keys.clear();
+            }
         }
         self.mixed_sweep();
         if let Ok(o) = &r {
@@ -8966,7 +9033,7 @@ impl Engine {
         self.barred.clear();
         // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
         // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
-        for s in [&mut self.display, &mut self.typed, &mut self.run] {
+        for s in [&mut self.display, &mut self.typed, &mut self.split_keys, &mut self.run] {
             wipe(s);
         }
         wipe_list(&mut self.pend_prev, [None; 3]);
@@ -9013,10 +9080,9 @@ impl Engine {
         Some(f(st.capped.predict_index(&st.lm), &st.lm, st.lm.scoring(self.profile)))
     }
 
-    /// docs/spec/english-mixed.md §17: the unfinished syllable is shown as its raw keys. A full record may have dropped later keys, so it
-    /// shows (and commits) the Zhuyin instead of that truncated string.
+    /// §17: a full record is still exact. The next key opens an English run. Esc replay explicitly asks for Zhuyin.
     fn raw_preedit_shown(&self) -> bool {
-        self.english_raw_preedit && self.shadow_on() && !self.pend_plain && !self.typed.is_empty() && self.typed.len() < ENGLISH_RECORD_MAX
+        self.english_raw_preedit && self.shadow_on() && !self.pend_plain && !self.typed.is_empty()
     }
 
     /// What sits at the cursor in `shown`: the open English run, the raw keys of the unfinished syllable (raw preedit), or its
@@ -9162,7 +9228,7 @@ impl Engine {
                 span_utf16(s, self.cursor)
             } else if let Some((word, l)) = c.list.get(c.sel) {
                 // 2c. Remaining candidate items
-                let is_mixed_or_whole = c.mixed.as_ref().is_some_and(|m| m.0 == *word && m.1 == *l)
+                let is_mixed_or_whole = c.combined.as_ref().is_some_and(|m| m.0 == *word && m.1 == *l)
                     || (*l == 2 && self.whole_item().is_some_and(|w| w.0 == *word && w.1 == *l));
                 let (s, e) = if is_mixed_or_whole {
                     (self.cursor.saturating_sub(*l), self.cursor)
@@ -12886,6 +12952,15 @@ impl Engine {
         let has_pending = self.pend.iter().any(Option::is_some);
         if has_pending {
             // 9-13
+            // §3.1: the last slot of a run is for the key that would overrun the record. Switch before
+            // shadow_push could discard it. Esc explicitly requested Zhuyin and keeps its replay rules.
+            if self.shadow_on() && !self.pend_plain && self.typed.len() == ENGLISH_RECORD_MAX
+                && (zy.is_some() || tone.is_some_and(|t| t > 0)) {
+                self.run_ascii = true;
+                let out = self.revert_keys(Revert::Overwrite, k.ch)?;
+                self.long_run_start = Some(self.cursor);
+                return Ok(out);
+            }
             if let Some((col, sym)) = zy {
                 // docs/spec/english-mixed.md §3.2: a key over a symbol of its column (a), or in a column before one that is filled (b), is English.
                 if self.shadow_on() {
@@ -13548,6 +13623,7 @@ impl Engine {
         self.cands = None;
         self.up_run = None;
         self.last_digits = None;
+        self.split_keys.clear();
         self.last_short = None;
         self.last_auto = None;
         self.late = None;
@@ -13622,6 +13698,7 @@ impl Engine {
             }
             self.last_digits = None; // docs/spec/english-mixed.md §7.7: the next state-changing key clears the other reading of the syllable that closed
             self.reread = None;
+            self.split_keys.clear();
             self.last_short = None;
             self.last_auto = None;
             self.pred_dirty = false;
@@ -13691,12 +13768,13 @@ impl Engine {
         syl.push_str(TONE_MARKS[tone]);
         let entries = self.lex.entries(std::slice::from_ref(&syl));
         let missing = entries.is_empty();
-        // §3.2 (c), #469: r alone can write ㄐ, but after letters overwrite the one occupied column (bearer)
-        // the symbol itself is no Chinese reading to compare in §16. Keep it on the English token's list instead.
-        let overwritten_initial = auto && tone == 0 && self.shadow_on() && !self.pend_plain
+        // §3.2 (c), #469: a literal initial has no Han reading to score in §16. Keep it on the token's list.
+        // Letters alone (bearer) need no table. With digits (f1, b2b), check the whole record.
+        let literal_initial = auto && tone == 0 && self.shadow_on() && !self.pend_plain
             && matches!(self.pend, [Some(_), None, None])
-            && self.typed.len() > 1 && self.typed.bytes().all(|b| b.is_ascii_alphabetic())
             && matches!(entries.as_slice(), [(word, _)] if word.as_str() == syl);
+        let overwritten_initial = literal_initial && self.typed.len() > 1
+            && (self.typed.bytes().all(|b| b.is_ascii_alphabetic()) || self.known_english_keys(&self.typed));
         drop(entries);
         // docs/spec/keys-and-composition.md §3.2 (2): an unaccepted syllable (or an unaccepted neutral tail right after a second tone) is accepted as typed
         // and goes on as a syllable of the lexicon, scored as its third tone (`score`) wherever a score is read here.
@@ -13705,6 +13783,13 @@ impl Engine {
         if overwritten_initial || (!known && !self.adjacent_accepts(&syl, tone) && !self.one_sym_accepts(&syl, tone)) {
             // docs/spec/english-mixed.md §3.4: the adjacent-key rule above had its turn; what it did not take reverts (c).
             if let Some(o) = self.revert_missing(tone)? {
+                // An earlier tone may have closed the first syllable (mp3fs) and a digit run may
+                // follow it (m61a1). Offer the exact whole spelling on Down without rewriting Chinese.
+                if overwritten_initial && self.cursor == self.syls.len() && self.cursor >= 2
+                    && !self.is_punct(0) && self.syls[1..self.cursor - 1].iter().all(|s| digit_of(s).is_some())
+                    && self.known_english_keys(&self.split_keys) {
+                    self.last_short = Some((0, self.split_keys.clone()));
+                }
                 return Ok(o);
             }
             if self.key_scheme == 1 && tone > 0 && self.pend_prev.is_empty() {
@@ -13737,7 +13822,8 @@ impl Engine {
         self.reread_at_syllable()?;
         self.try_promote_orphan_digits(&syl);
         let o = self.insert_token(syl, None, None)?;
-        if let Some((_, word)) = short.filter(|(over, w)| *over || ENGLISH_SHORT.contains(&w.as_str())).filter(|_| self.cursor > 0) {
+        if let Some((_, word)) = short.filter(|(over, w)| *over || ENGLISH_SHORT.contains(&w.as_str())
+            || (literal_initial && w.len() == 1 && self.known_english_keys(w))).filter(|_| self.cursor > 0) {
             self.last_short = Some((self.cursor - 1, word));
         }
         Ok(o)
@@ -14183,6 +14269,12 @@ impl Engine {
                 let zh = f.and_then(|f| f.zh.clone());
                 let zh = zh.and_then(|syl| self.lex.entries(std::slice::from_ref(&syl)).first().map(|(w, _)| (w.to_string(), syl)));
                 let mut c = Cands::new(Vec::new(), self.cand_vertical, self.key_scheme == 1, self.vertical_expand);
+                if touching > 0 && touching + 1 == self.cursor && self.cursor == self.syls.len() {
+                    if let Some((0, keys)) = self.ls_now.take() {
+                        c.combined = Some((keys, self.cursor));
+                        list.extend(c.combined.clone());
+                    }
+                }
                 if let Some((word, syl)) = zh {
                     list.push((word, 1));
                     c.zh = Some(syl);
@@ -14470,7 +14562,7 @@ impl Engine {
             let mut c = Cands::new(list, self.cand_vertical, self.key_scheme == 1, self.vertical_expand);
             c.alt = alt;
             c.rows = rows;
-            c.mixed = mixed;
+            c.combined = mixed;
             c.dalt = digits.map(DigitAlt::Digits);
             c.short = short;
             c.anchor_start = anchor_start;
@@ -14485,7 +14577,7 @@ impl Engine {
     fn shown_first(&mut self) {
         let Some(c) = self.cands.as_ref() else { return };
         let tail = if c.short.is_some() { 2 } else { usize::from(c.dalt.is_some()) };
-        let whole_idx = c.rows.len() + usize::from(c.mixed.is_some());
+        let whole_idx = c.rows.len() + usize::from(c.combined.is_some() && c.combined.as_ref() == c.list.first());
         let has_whole = self.whole_item().is_some_and(|w| c.list.get(whole_idx) == Some(&w));
         // The mixed word (docs/spec/english-mixed.md §5.7) and split-whole English word (§4.3) stay first: the shown word goes right after them.
         let lo = whole_idx + usize::from(has_whole);
@@ -14684,7 +14776,7 @@ impl Engine {
             if self.pend.iter().all(Option::is_none) && !after_digit_token {
                 c.rows.retain(|p| p.start < self.cursor);
             }
-            (c.list, c.alt, c.rows, c.mixed) = self.window_list_for(std::mem::take(&mut c.rows), c.anchor_start, None);
+            (c.list, c.alt, c.rows, c.combined) = self.window_list_for(std::mem::take(&mut c.rows), c.anchor_start, None);
             c.list.extend(kept);
             if c.list.is_empty() {
                 return Ok(()); // closed, as by Esc
@@ -14693,7 +14785,7 @@ impl Engine {
             self.cands = Some(c.reclamped());
             return Ok(());
         }
-        if c.mixed.as_ref() == Some(&(word.clone(), l)) || (l == 2 && self.whole_item() == Some((word.clone(), l))) {
+        if c.combined.as_ref() == Some(&(word.clone(), l)) || (l == 2 && self.whole_item() == Some((word.clone(), l))) {
             return Ok(());
         }
         let (start, end) = self.cand_span(c.anchor_start, l);
@@ -14867,7 +14959,7 @@ impl Engine {
         // docs/spec/english-mixed.md §5.7: the mixed word takes the place of the English token and its syllables as one token of the
         // punctuation kind (reading `PUNCT_PREFIX` + the writing, fixed to the writing): not a re-pick, nothing is learned.
         // docs/spec/english-mixed.md §4.3: the English word the split took apart goes back in as one English token; the table leaves it alone.
-        if idx >= c.rows.len() && l == 2 && c.mixed.as_ref() != Some(&(word.clone(), l)) && self.whole_item() == Some((word.clone(), l)) {
+        if idx >= c.rows.len() && l == 2 && c.combined.as_ref() != Some(&(word.clone(), l)) && self.whole_item() == Some((word.clone(), l)) {
             let start = self.cursor - l;
             let keys = self.fixed.iter().find(|f| f.start == start).and_then(|f| f.whole.clone()).map_or(word.clone(), |w| w.0);
             for i in (start..self.cursor).rev() {
@@ -14885,7 +14977,7 @@ impl Engine {
             }
             return Ok(());
         }
-        if idx >= c.rows.len() && c.mixed.as_ref() == Some(&(word.clone(), l)) && l <= self.cursor {
+        if idx >= c.rows.len() && c.combined.as_ref() == Some(&(word.clone(), l)) && l <= self.cursor {
             let start = self.cursor - l;
             for i in (start..self.cursor).rev() {
                 self.remove_syllable(i)?;

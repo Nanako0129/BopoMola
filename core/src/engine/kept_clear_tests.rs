@@ -388,6 +388,7 @@ fn texts(e: &mut Engine) -> Vec<(&'static str, &mut String)> {
     let mut all = vec![
         ("display", &mut e.display),
         ("typed", &mut e.typed),
+        ("split_keys", &mut e.split_keys),
         ("run", &mut e.run),
         ("left", &mut e.left),
         ("left_full", &mut e.left_full),
@@ -445,7 +446,7 @@ fn an_ended_composition_leaves_no_letter_in_a_buffer() {
         }
         e.pend_prev = vec![[Some('ㄇ'), None, None]];
         e.pend_prev.pop();
-        assert_eq!(written(&mut e).len(), 12, "premise: something is left in every buffer: {:?}", written(&mut e));
+        assert_eq!(written(&mut e).len(), 13, "premise: something is left in every buffer: {:?}", written(&mut e));
         finish(&mut e);
         assert_eq!(written(&mut e), [""; 0], "{end}");
     }
@@ -512,6 +513,7 @@ fn put() -> Vec<(&'static str, fn(&mut Engine))> {
         ("pend_plain", |e| e.pend_plain = true),
         ("run_ascii", |e| e.run_ascii = true),
         ("run_rev", |e| e.run_rev = true),
+        ("long_run_start", |e| e.long_run_start = Some(0)),
         ("late_in", |e| e.late_in = Some(digit_layer::Late { keys: vec!['8'], before: "0912".chars().collect(), ctx: "我".into(), dup: false })),
         ("reread", |e| e.reread = Some(reread())),
         ("reread_in", |e| e.reread_in = Some(reread())),

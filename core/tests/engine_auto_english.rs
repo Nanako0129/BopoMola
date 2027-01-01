@@ -3,7 +3,7 @@
 //! (the tests build their engines on a temporary data folder with the tiny table, not on data/lexicon, which ships english.tsv:
 //! `the_data_folder_decides_what_ships` checks that one).
 
-use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert};
+use core::engine::{Engine, Key, KeyKind, Layout, Output, Revert, ENGLISH_RECORD_MAX, MOD_CONTROL, MOD_OPTION};
 use core::english_auto::{lp_z, takes_english, AutoTable, Params, KAPPA, KAPPA_DUP, KAPPA_REV, THETA};
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,141 @@ fn list(e: &mut Engine) -> Vec<String> {
 fn first_entry(e: &Engine, syl: &str) -> String {
     let _ = e;
     core::engine::load_lexicon(&root().join("data/lexicon")).unwrap().entries(&[syl.to_string()]).first().unwrap().0.to_string()
+}
+
+/// §3.2 and keys-and-composition §4.1: rules 1 and 1o leave the whole spelling available on Down.
+#[test]
+fn unchanged_keys_preserve_the_split_spelling() {
+    let mut e = plain();
+    e.set_auto_table(Some(AutoTable::parse("T\t10\nN\t1\nE\tmp3fs\t1\n").unwrap().into()));
+    run(&mut e, "m p 3 f s _");
+    let expected = list(&mut e);
+    assert!(expected.iter().any(|w| w == "mp3fs"));
+    run(&mut e, "Esc Enter");
+    for (before, key, handled, after) in [
+        ("m p 3", Key::ch('c', MOD_CONTROL), false, "f s _"),
+        ("m p 3 f", Key::ch('c', MOD_OPTION), true, "s _"),
+        ("m p 3", Key::new(KeyKind::Right), true, "f s _"),
+    ] {
+        let previous = run(&mut e, before);
+        let o = e.key(key).unwrap();
+        assert_eq!(o.handled, handled);
+        assert!(o.commit.is_empty() && o.preedit == previous.preedit);
+        run(&mut e, after);
+        assert_eq!(list(&mut e), expected, "after {before}, modifiers={}", key.modifiers);
+        run(&mut e, "Esc Enter");
+    }
+}
+
+/// A real click finishes the pending input. An out-of-range click leaves it alone.
+#[test]
+fn a_prediction_pick_interrupts_the_split_spelling() {
+    let mut e = plain();
+    e.set_auto_table(Some(AutoTable::parse("T\t10\nN\t2\nE\trfs\t1\nE\tmp3fs\t1\n").unwrap().into()));
+    e.set_prediction(true).unwrap();
+    let row = run(&mut e, "r");
+    let index = row.candidates.iter().position(|w| w.chars().count() == 1).expect("a one-syllable prediction");
+    let picked = e.pick(index).unwrap().unwrap();
+    assert_eq!(picked.preedit, row.candidates[index]);
+    run(&mut e, "f s _");
+    let choices = list(&mut e);
+    assert!(choices.iter().any(|w| w == "fs") && !choices.iter().any(|w| w == "rfs"), "{choices:?}");
+    assert_eq!(run(&mut e, "Esc Enter").commit, picked.preedit + "fs");
+
+    let row = run(&mut e, "m p 3");
+    assert!(e.pick(row.candidates.len()).unwrap().is_none());
+    run(&mut e, "f s _");
+    assert!(list(&mut e).iter().any(|w| w == "mp3fs"));
+}
+
+/// A symbol inserted without a key must not be swallowed by a later whole-word selection.
+#[test]
+fn inserting_a_symbol_interrupts_the_split_spelling() {
+    let mut e = plain();
+    e.set_auto_table(Some(AutoTable::parse("T\t10\nN\t1\nE\tmp3fs\t1\n").unwrap().into()));
+    for sym in ["-", ".", "/", "1"] {
+        let prefix = run(&mut e, "m p 3").preedit;
+        let inserted = e.insert_symbol(sym).unwrap().unwrap();
+        assert_eq!(inserted.preedit, format!("{prefix}{sym}"));
+        run(&mut e, "f s _");
+        let choices = list(&mut e);
+        assert!(choices.iter().any(|w| w == "fs") && !choices.iter().any(|w| w == "mp3fs"), "{sym}: {choices:?}");
+        assert_eq!(run(&mut e, "Esc Enter").commit, format!("{prefix}{sym}fs"));
+    }
+    run(&mut e, "m p 3");
+    assert!(e.insert_symbol("").unwrap().is_none());
+    run(&mut e, "f s _");
+    assert!(list(&mut e).iter().any(|w| w == "mp3fs"));
+}
+
+/// §3.2 (c): the number row can overwrite an initial in a word, or itself be overwritten.
+#[test]
+fn space_keeps_a_known_alphanumeric_word_over_a_literal_initial() {
+    let mut e = plain();
+    let full = "s".repeat(ENGLISH_RECORD_MAX - 1) + "1";
+    let table = AutoTable::parse(&format!("T\t10\nN\t4\nE\tf\t1\nE\tf1\t1\nE\tb2b\t1\nE\t{full}\t1\n")).unwrap();
+    e.set_auto_table(Some(table.into()));
+    for (keys, word, symbol) in [("f 1 _", "f1", "ㄅ"), ("b 2 b _", "b2b", "ㄖ")] {
+        assert_eq!(run(&mut e, keys).preedit, word);
+        assert_eq!(e.english_reverted(), Some(Revert::Missing));
+        assert!(e.english_auto_point().is_none() && e.english_auto_event().is_none());
+        assert_eq!(list(&mut e).last().unwrap(), symbol);
+        assert_eq!(run(&mut e, "Esc Enter").commit, word);
+    }
+    // The complete record still matches after editing. A further key must survive even when it repeats the last one.
+    for (start, suffix) in [("s", ""), ("s s u BS", ""), ("s", "r"), ("s", "1")] {
+        run(&mut e, start);
+        for c in full.chars().skip(1) {
+            e.key(Key::ch(c, 0)).unwrap();
+        }
+        assert_eq!(run(&mut e, &format!("{suffix} _ Enter")).commit, format!("{full}{suffix}"));
+    }
+    // A single key, an unlisted extension and a disabled comparison all keep the original symbol.
+    assert_eq!(run(&mut e, "f _ Enter").commit, "ㄑ");
+    assert_eq!(run(&mut e, "f 1 1 _ Enter").commit, "ㄅ");
+    e.set_english_auto(false).unwrap();
+    assert_eq!(run(&mut e, "f 1 _ Enter").commit, "ㄅ");
+}
+
+/// §3.2 and §6: keep the normal Chinese reading first. Down can recover the entire spelling, even when
+/// a tone key finished one syllable and the digit row took the following digits.
+#[test]
+fn down_offers_the_original_word_without_replacing_chinese_on_space() {
+    let mut e = plain();
+    let table = AutoTable::parse("T\t10\nN\t5\nE\tr\t1\nE\tmp3fs\t1\nE\ta1\t1\nE\tm61a1\t1\nE\tw3000anv\t1\n").unwrap();
+    e.set_auto_table(Some(table.into()));
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for raw in [false, true] {
+            e.set_english_raw_preedit(raw).unwrap();
+            for (keys, word, tail) in [("r _", "r", "ㄐ"), ("m p 3 f s _", "mp3fs", "fs"),
+                ("m 6 1 a 1 _", "m61a1", "1a1"), ("w 3 0 0 0 a n v _", "w3000anv", "00anv")] {
+                let shown = run(&mut e, keys).preedit;
+                assert!(shown.ends_with(tail) && shown != word, "{keys}: {shown}");
+                let mut o = run(&mut e, "Down");
+                for _ in 0..o.total {
+                    if o.candidates[o.selected.unwrap()] == word {
+                        break;
+                    }
+                    o = run(&mut e, "Right");
+                }
+                assert_eq!(o.candidates[o.selected.unwrap()], word);
+                assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (0, shown.encode_utf16().count() as u32));
+                assert_eq!(run(&mut e, "Enter Enter").commit, word);
+            }
+        }
+    }
+    // Do not combine unrelated text, edited input, a prefix the table does not know or a disabled switch.
+    for keys in ["s u 3 m p 3 f s _", "m p 3 f s BS s _", "m p 3 f f _"] {
+        run(&mut e, keys);
+        assert!(!list(&mut e).iter().any(|w| w == "mp3fs" || w == "mp3ff"), "{keys}");
+        run(&mut e, "Esc Enter");
+    }
+    e.set_english_auto(false).unwrap();
+    run(&mut e, "r _");
+    assert_eq!(list(&mut e), ["ㄐ"]);
+    run(&mut e, "Esc Enter m p 3 f s _");
+    assert!(!list(&mut e).iter().any(|w| w == "mp3fs"));
 }
 
 /// The four worked examples (§16.1): the counts, that each is a decision point, and that with the core switch off the keys are the Chinese

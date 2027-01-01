@@ -99,9 +99,9 @@ fn backspace_goes_back_one_shown_key_at_a_time() {
     assert!(o.preedit == "😀hell你" && o.cursor_utf16 == 6);
 }
 
-/// Where the Zhuyin is shown, Backspace keeps the column rule: the Zhuyin an Esc brought back (`pend_plain`), and a full key record.
+/// Esc puts the Zhuyin back. A full, unedited record still shows every key and Backspace takes just one.
 #[test]
-fn backspace_keeps_the_column_rule_where_the_zhuyin_is_shown() {
+fn backspace_keeps_the_column_rule_only_where_the_zhuyin_is_shown() {
     let bs = Key::new(KeyKind::Backspace);
     let mut e = engine();
     e.set_english_overwrite(true).unwrap();
@@ -110,9 +110,9 @@ fn backspace_keeps_the_column_rule_where_the_zhuyin_is_shown() {
     assert!(e.key(bs).unwrap().preedit == "ㄋ");
     let mut e = engine();
     let full = format!("{}u", "s".repeat(ENGLISH_RECORD_MAX - 1));
-    assert!(keys(&mut e, &full).preedit == "ㄋㄧ", "premise: a full record shows the Zhuyin");
+    assert_eq!(keys(&mut e, &full).preedit, full);
     let o = e.key(bs).unwrap();
-    assert!(e.pending_units() == ["ㄋ"] && o.preedit == "s", "the column rule; the record is then the shadow's one key");
+    assert!(e.pending_units() == ["ㄋ"] && o.preedit == "s".repeat(ENGLISH_RECORD_MAX - 1));
 }
 
 #[test]
@@ -171,9 +171,10 @@ fn default_off_and_unsupported_modes_keep_existing_output() {
 fn a_full_key_record_never_displays_a_truncated_raw_string() {
     let mut e = engine();
     assert!(keys(&mut e, &"s".repeat(ENGLISH_RECORD_MAX - 1)).preedit == "s".repeat(ENGLISH_RECORD_MAX - 1));
-    assert!(keys(&mut e, "s").preedit == "ㄋ");
-    assert!(keys(&mut e, "c").preedit == "ㄏ");
-    assert!(e.key(Key::new(KeyKind::Enter)).unwrap().commit == "ㄏ");
+    let full = "s".repeat(ENGLISH_RECORD_MAX);
+    assert_eq!(keys(&mut e, "s").preedit, full);
+    assert_eq!(keys(&mut e, "c").preedit, format!("{full}c"));
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, format!("{full}c"));
 }
 
 #[test]
