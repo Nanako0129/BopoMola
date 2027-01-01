@@ -135,6 +135,26 @@ fn a_prediction_pick_interrupts_the_split_spelling() {
     assert!(list(&mut e).iter().any(|w| w == "mp3fs"));
 }
 
+/// A symbol inserted without a key must not be swallowed by a later whole-word selection.
+#[test]
+fn inserting_a_symbol_interrupts_the_split_spelling() {
+    let mut e = plain();
+    e.set_auto_table(Some(AutoTable::parse("T\t10\nN\t1\nE\tmp3fs\t1\n").unwrap().into()));
+    for sym in ["-", ".", "/", "1"] {
+        let prefix = run(&mut e, "m p 3").preedit;
+        let inserted = e.insert_symbol(sym).unwrap().unwrap();
+        assert_eq!(inserted.preedit, format!("{prefix}{sym}"));
+        run(&mut e, "f s _");
+        let choices = list(&mut e);
+        assert!(choices.iter().any(|w| w == "fs") && !choices.iter().any(|w| w == "mp3fs"), "{sym}: {choices:?}");
+        assert_eq!(run(&mut e, "Esc Enter").commit, format!("{prefix}{sym}fs"));
+    }
+    run(&mut e, "m p 3");
+    assert!(e.insert_symbol("").unwrap().is_none());
+    run(&mut e, "f s _");
+    assert!(list(&mut e).iter().any(|w| w == "mp3fs"));
+}
+
 /// §3.2 (c): the number row can overwrite an initial in a word, or itself be overwritten.
 #[test]
 fn space_keeps_a_known_alphanumeric_word_over_a_literal_initial() {

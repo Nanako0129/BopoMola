@@ -13581,6 +13581,7 @@ impl Engine {
         self.cands = None;
         self.up_run = None;
         self.last_digits = None;
+        self.split_keys.clear();
         self.last_short = None;
         self.last_auto = None;
         self.late = None;
