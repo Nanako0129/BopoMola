@@ -2636,24 +2636,24 @@ fn the_record_is_capped_so_a_revert_fits_a_run() {
         v.push(o.english_run_utf16_len as usize);
         v
     };
-    // 32 keys over the same column, then a tone key that makes no syllable: (c) with the first 31 and the digit.
+    // A tone digit in the last slot is part of the run. No key of the record was replaced.
     let mut e = app();
-    run(&mut e, &"a q ".repeat(16));
-    assert!(e.english_record().len() == 31 && e.english_shadow() == "q");
+    run(&mut e, &format!("{}a", "a q ".repeat(15)));
+    assert!(e.english_record().len() == 31 && e.english_shadow() == "a");
     let o = run(&mut e, "6");
-    assert!(e.english_reverted() == Some(Revert::Missing) && lens(&e, &o) == [32] && o.preedit == format!("{}a6", "aq".repeat(15)), "{}", o.preedit);
+    assert!(e.english_reverted() == Some(Revert::Overwrite) && lens(&e, &o) == [32] && o.preedit == format!("{}a6", "aq".repeat(15)), "{}", o.preedit);
     let o = run(&mut e, "x");
     assert!(lens(&e, &o) == [32, 1], "the 33rd character starts the next run: {:?}", lens(&e, &o));
-    // Shift+letter and Space (c) with a full record.
+    // Shift+letter and the ASCII state after the full run: the 32nd key is still there.
     let mut e = app();
     run(&mut e, &"a q ".repeat(16));
     let o = run(&mut e, "S-x");
-    assert!(lens(&e, &o) == [32], "{:?}", lens(&e, &o));
+    assert!(lens(&e, &o) == [32, 1] && o.preedit == format!("{}X", "aq".repeat(16)));
     let mut e = app();
     run(&mut e, &"a z ".repeat(16));
     e.set_ascii(true).unwrap();
     let o = run(&mut e, "1 1");
-    assert!(lens(&e, &o) == [32, 1], "{:?}", lens(&e, &o));
+    assert!(lens(&e, &o) == [32, 2] && o.preedit == format!("{}11", "az".repeat(16)));
     // Through Esc: (a) opens the run, letters fill it to 32, Esc replays them: the record is the first 31.
     for (next, kind) in [("a", Revert::Overwrite), ("6", Revert::Missing)] {
         let mut e = eng();
@@ -2670,6 +2670,68 @@ fn the_record_is_capped_so_a_revert_fits_a_run() {
         let o = run(&mut e, "_");
         assert!(lens(&e, &o) == [32, 1, 0] && e.syllables().iter().all(|s| s.len() <= "_punct_".len() + 32), "{next}: {:?}", e.syllables());
     }
+}
+
+/// §3.1, §3.3: the 32nd key used to be lost and Down replayed the wrong initial. The last
+/// chunk has its own Chinese item, including when the key after a full chunk is the only letter.
+#[test]
+fn overflow_preserves_the_last_initial_and_every_chunk() {
+    let mut e = app();
+    for raw in [false, true] {
+        e.set_english_raw_preedit(raw).unwrap();
+        for n in [30, 31, 32, 33, 63, 64, 65, 257] {
+            let word = "s".repeat(n - 1) + "r";
+            let o = run(&mut e, &format!("{} _", spaced(&word)));
+            assert_eq!(o.preedit, word);
+            assert_eq!(e.syllables().len(), n.div_ceil(ENGLISH_RUN_MAX));
+            assert_eq!(whole_list(&mut e, "Down").last().unwrap(), "ㄐ");
+            assert_eq!(run(&mut e, "Esc Enter").commit, word);
+        }
+    }
+    let full = "s".repeat(ENGLISH_RUN_MAX);
+    for tail in ["su3", "github", "1234567890", "a1b2c3"] {
+        let word = format!("{full}{tail}");
+        assert_eq!(run(&mut e, &format!("{} _ Enter", spaced(&word))).commit, word);
+    }
+    run(&mut e, &spaced(&full));
+    assert_eq!(run(&mut e, "BS r _ Enter").commit, "s".repeat(ENGLISH_RECORD_MAX) + "r");
+    // Delete back to and across a chunk boundary. The next key belongs to the same word.
+    for n in [1, 2, 3] {
+        let prefix = full.repeat(n);
+        run(&mut e, &spaced(&prefix));
+        let o = run(&mut e, "x y BS BS");
+        assert_eq!(o.preedit, prefix);
+        assert_eq!(o.english_run_utf16_len as usize, ENGLISH_RUN_MAX);
+        assert_eq!(run(&mut e, "r _ Enter").commit, prefix + "r");
+    }
+    run(&mut e, &spaced(&full.repeat(2)));
+    run(&mut e, &"BS ".repeat(ENGLISH_RUN_MAX));
+    assert_eq!(run(&mut e, "3 _ Enter").commit, full.clone() + "3");
+    // An unrelated token before the long word stays closed when the entire word is deleted.
+    run(&mut e, "S-a _");
+    run(&mut e, &spaced(&full));
+    let o = run(&mut e, &"BS ".repeat(ENGLISH_RUN_MAX));
+    assert_eq!((o.preedit.as_str(), o.english_run_utf16_len), ("A", 0));
+    assert_eq!(run(&mut e, "Enter").commit, "A");
+    // The next composition has the ordinary tone and case rules again.
+    assert_eq!(run(&mut e, "s u 3 Enter").commit, first_entry("ㄋㄧˇ"));
+}
+
+/// A long word can cross the composition's unit limit. Count commits at the key that sends each
+/// piece and compare the concatenation, including a letter that starts a new composition.
+#[test]
+fn overflow_streams_past_the_composition_limit() {
+    let mut e = app();
+    let word = "s".repeat(MAX_SYLLABLES * ENGLISH_RUN_MAX) + "su3github";
+    let mut sent = String::new();
+    for c in word.chars() {
+        let o = e.key(Key::ch(c, 0)).unwrap();
+        assert!(o.handled && o.english_run_utf16_len as usize <= ENGLISH_RUN_MAX);
+        sent.push_str(&o.commit);
+    }
+    assert_eq!(sent.len(), MAX_SYLLABLES * ENGLISH_RUN_MAX);
+    sent.push_str(&run(&mut e, "Enter").commit);
+    assert_eq!(sent, word);
 }
 
 /// docs/spec/english-mixed.md §2: the Zhuyin replay is, item for item, what the comparison engine (mixing off, no fuzzy input, no model) makes of

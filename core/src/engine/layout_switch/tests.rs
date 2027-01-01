@@ -1150,6 +1150,7 @@ const MADE: &[Made] = &[
     /* 33 something marked */ made(BACK, &[("user_word_marking", 1)], "", "su3cl3⇤", ""),
     /* 34 a pick that read a sound otherwise, then a word added by a mark */ made(BACK, &[(OWN_WORD, 1), ("user_word_marking", 1), ("fuzzy", 15), ("prediction", 0)], "", "vm,6n/ ↓4", "su3cl3⇤⇤\n\n"),
     /* 35 adjacent-key slips turned off over a syllable only the rows above and below read */ made(BACK, &[("fuzzy", 16)], "", "so ⓕ", "su3"),
+    /* 36 a full key record continued as English */ made(BACK, &[], "", "sssssssssssssssssssssssssssssssr", "su3"),
 ];
 /// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
 const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
@@ -1320,6 +1321,7 @@ pub(in crate::engine) const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("rerank_job", |e| e.rerank_job.is_some()),
     ("shadow_key", |e| e.shadow_key.iter().any(Option::is_some)),
     ("typed", |e| !e.typed.is_empty()),
+    ("split_keys", |e| !e.split_keys.is_empty()),
     ("revert_point", |e| e.revert_point.is_some()),
     ("last_short", |e| e.last_short.is_some()),
     ("pend_dup", |e| e.pend_dup > 0),
@@ -1330,6 +1332,7 @@ pub(in crate::engine) const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("run_lower", |e| e.run_lower.is_some()),
     ("run_ascii", |e| e.run_ascii),
     ("run_rev", |e| e.run_rev),
+    ("long_run_start", |e| e.long_run_start.is_some()),
     ("drun", |e| e.drun.is_some()),
     ("last_digits", |e| e.last_digits.is_some()),
     ("late", |e| e.late.is_some()),
@@ -1413,6 +1416,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("rerank_job", Expect::Noticed(10007)),
     ("shadow_key", Expect::Noticed(10004)),
     ("typed", Expect::Noticed(10004)),
+    ("split_keys", Expect::Same(&[10009], "the first key of a new composition starts its own word")),
     ("revert_point", Expect::Same(&[10014, 10030], "read only with an English run, and the first key of a run drops it")),
     ("last_short", Expect::Same(&[10007, 10011], "names a unit of a composition that is gone, and the next key takes it")),
     ("pend_dup", Expect::Noticed(10009)),
@@ -1423,6 +1427,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("run_lower", Expect::Same(&[10031], "a mark in the run, and whatever opens a run sets it again")),
     ("run_ascii", Expect::Noticed(10029)),
     ("run_rev", Expect::Noticed(10030)),
+    ("long_run_start", Expect::Same(&[10036], "opening any run resets its continuation start")),
     ("drun", Expect::Noticed(24)),
     ("last_digits", Expect::Same(&[10018, 10019], "the next key takes or resets it before anything reads it")),
     ("late", Expect::Noticed(10016)),

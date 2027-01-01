@@ -104,18 +104,60 @@ fn space_keeps_a_known_alphanumeric_word_over_a_literal_initial() {
         assert_eq!(list(&mut e).last().unwrap(), symbol);
         assert_eq!(run(&mut e, "Esc Enter").commit, word);
     }
-    // The 32nd key changes the initial without changing the record. Don't match just the first 31 keys.
-    for (suffix, want) in [("_ Enter", full.as_str()), ("r _ Enter", "ㄐ")] {
-        for c in full.chars() {
+    // The complete record still matches after editing. A further key must survive even when it repeats the last one.
+    for (start, suffix) in [("s", ""), ("s s u BS", ""), ("s", "r"), ("s", "1")] {
+        run(&mut e, start);
+        for c in full.chars().skip(1) {
             e.key(Key::ch(c, 0)).unwrap();
         }
-        assert_eq!(run(&mut e, suffix).commit, want);
+        assert_eq!(run(&mut e, &format!("{suffix} _ Enter")).commit, format!("{full}{suffix}"));
     }
     // A single key, an unlisted extension and a disabled comparison all keep the original symbol.
     assert_eq!(run(&mut e, "f _ Enter").commit, "ㄑ");
     assert_eq!(run(&mut e, "f 1 1 _ Enter").commit, "ㄅ");
     e.set_english_auto(false).unwrap();
     assert_eq!(run(&mut e, "f 1 _ Enter").commit, "ㄅ");
+}
+
+/// §3.2 and §6: keep the normal Chinese reading first. Down can recover the entire spelling, even when
+/// a tone key finished one syllable and the digit row took the following digits.
+#[test]
+fn down_offers_the_original_word_without_replacing_chinese_on_space() {
+    let mut e = plain();
+    let table = AutoTable::parse("T\t10\nN\t5\nE\tr\t1\nE\tmp3fs\t1\nE\ta1\t1\nE\tm61a1\t1\nE\tw3000anv\t1\n").unwrap();
+    e.set_auto_table(Some(table.into()));
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for raw in [false, true] {
+            e.set_english_raw_preedit(raw).unwrap();
+            for (keys, word, tail) in [("r _", "r", "ㄐ"), ("m p 3 f s _", "mp3fs", "fs"),
+                ("m 6 1 a 1 _", "m61a1", "1a1"), ("w 3 0 0 0 a n v _", "w3000anv", "00anv")] {
+                let shown = run(&mut e, keys).preedit;
+                assert!(shown.ends_with(tail) && shown != word, "{keys}: {shown}");
+                let mut o = run(&mut e, "Down");
+                for _ in 0..o.total {
+                    if o.candidates[o.selected.unwrap()] == word {
+                        break;
+                    }
+                    o = run(&mut e, "Right");
+                }
+                assert_eq!(o.candidates[o.selected.unwrap()], word);
+                assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (0, shown.encode_utf16().count() as u32));
+                assert_eq!(run(&mut e, "Enter Enter").commit, word);
+            }
+        }
+    }
+    // Do not combine unrelated text, edited input, a prefix the table does not know or a disabled switch.
+    for keys in ["s u 3 m p 3 f s _", "m p 3 f s BS s _", "m p 3 f f _"] {
+        run(&mut e, keys);
+        assert!(!list(&mut e).iter().any(|w| w == "mp3fs" || w == "mp3ff"), "{keys}");
+        run(&mut e, "Esc Enter");
+    }
+    e.set_english_auto(false).unwrap();
+    run(&mut e, "r _");
+    assert_eq!(list(&mut e), ["ㄐ"]);
+    run(&mut e, "Esc Enter m p 3 f s _");
+    assert!(!list(&mut e).iter().any(|w| w == "mp3fs"));
 }
 
 /// The four worked examples (§16.1): the counts, that each is a decision point, and that with the core switch off the keys are the Chinese

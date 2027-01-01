@@ -63,7 +63,7 @@ engine_fields! {
     cleared:
         path unigram_spans syls slips_held cursor pend pend_tone backtick_leader punct_popup pend_prev fixed as_typed mark display cands pred pred_sel pred_chain pred_gen
         pred_live pred_owed pred_job left left_full left_cut recur recur_gen paused sinit guard_skips fuzzy_skips generation rerank_job shadow_key
-        typed revert_point last_short pend_dup pend_rev pend_plain last_auto run run_lower run_ascii run_rev drun last_digits late late_in reread reread_in
+        typed split_keys revert_point last_short pend_dup pend_rev pend_plain last_auto run run_lower run_ascii run_rev long_run_start drun last_digits late late_in reread reread_in
         flypy pinyin zhuyin_caches lift_caches flypy_cache barred tray;
     // `clear_all` leaves it, or drops it only with the rest of a composition's leftovers (`drop_leftovers`): `set_layout` resets it itself.
     switched:

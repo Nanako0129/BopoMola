@@ -477,7 +477,11 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   unfinished syllable cannot be what was meant (docs/spec/english-mixed.md §3): the unfinished Zhuyin goes and an English run (the
 //   run of docs/spec/english-mixed.md §4.1, underlined by the output's english_run_utf16_start / english_run_utf16_len)
 //   holds every key typed for that syllable, in the order typed and with the keys a later key replaced in its column (the key record,
-//   31 keys at most), in the composition at the cursor. Three triggers: (a) a Zhuyin key over the symbol already in its
+//   31 keys at most), in the composition at the cursor. Once full, the next Zhuyin key or tone digit opens a 32-character
+//   English run with the record and that key, except after explicit Esc recovery. Further letters and digits continue
+//   verbatim in 32-character chunks, each with its own Chinese item if available. At the 128-unit limit the current
+//   composition is committed; the shell must take commit even when a new preedit follows in the same output.
+//   Three triggers: (a) a full record as above or a Zhuyin key over the symbol already in its
 //   column (`o k` is `ok`; the switch set_english_overwrite), (b) a Zhuyin key in a column before one that is filled (`l s` is
 //   `ls`; only with set_english_key_order 1 and set_english_reversal_guard 0, so not by default), (c) Space or a tone key that completes a syllable the lexicon lacks (`c u p` Space is
 //   `cup`, `s 7` is `s7`; Space under set_english alone, a tone key under set_english_key_order), except when the adjacent-key rule
@@ -485,7 +489,9 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   second-tone syllable; or X˙ without one, after any syllable of the composition, when one of X, Xˊ, Xˇ, Xˋ has one: ㄌㄧˋ ㄏㄞ˙) accepts the syllable.
 //   Space also triggers (c) when overwrites leave only an initial whose only lexicon entry is the symbol itself.
 //   The record must be all letters (`bearer`), or, with set_english_auto enabled and a model loaded, an exact
-//   alphanumeric word in english.tsv (`b2b`). A single `r` Space still gives ㄐ.
+//   alphanumeric word in english.tsv (`b2b`). A single `r` Space still gives ㄐ. With the same table and model,
+//   Down also offers a known single letter, or a known whole word split at an earlier tone (`mp3fs`) when the
+//   last part reverted over a literal initial. Only choosing it replaces the Chinese and any intervening digits.
 //   This excludes Zhuyin restored with Esc and syllables rejoined from the digit layer.
 //   The digit row never reads such a syllable from digit keys: `5 0 6` stays 506 and `1 0 7` 107 whatever set_tone3 says. A word typed in column order whose one-tone syllable exists (`ai`, `ui`, `up`, `mp3` ...)
 //   never reverts: the candidate list opened right after it adds its lower and upper case as its last two items, and choosing one
@@ -558,14 +564,14 @@ int32_t shanjie_engine_set_english(ShanjieEngine *engine, uint32_t enabled, Shan
 // set_english_overwrite 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, like set_english in its codes and its
 //   snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §3). With 1 (and set_english(1)) a Zhuyin key
 //   over the symbol already in its column reverts the unfinished syllable to the raw keys as an English run (trigger (a), see
-//   set_english): `o k` is `ok`. With 0 the key replaces the symbol, as it always did. Nothing is open that the switch could close
+//   set_english): `o k` is `ok`. With 0 the key replaces the symbol until the record fills. Nothing is open that the switch could close
 //   (an English run is text), so the snapshot is the output before the call. Call it after every engine creation, like set_english.
 int32_t shanjie_engine_set_english_overwrite(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 
 // Display unfinished syllables as raw keys while English mixing is active (standard layout, abbreviation off).
 // Default 0. Parsing and candidate selection are unchanged; Enter and reset(Commit) send what is shown. Backspace on the raw keys
 // takes the last key shown: the unfinished syllable becomes the Zhuyin replay of the keys left, as typing only them would make it.
-// Esc-restored Zhuyin and a key record at its length limit retain Zhuyin display, and Backspace there takes the last Zhuyin symbol
+// A full record still shows all its keys. Esc-restored Zhuyin retains Zhuyin display, and Backspace there takes the last Zhuyin symbol
 // (rule 11) (docs/spec/english-mixed.md §17).
 // Returns a snapshot without committing or resetting composition. Codes as set_english_overwrite; invalid values leave state unchanged.
 int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
