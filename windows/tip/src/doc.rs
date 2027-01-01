@@ -28,12 +28,23 @@ pub struct Comp {
     pub ctx: ITfContext,
     /// The host takes its keys as English (`T_SET_ASCII`). Kept here, shared by the clones, because that state of the host ends with the composition.
     pub ascii: Rc<Cell<bool>>,
+    /// The user switched to English with a window or an unfinished syllable there, and the host could not be told yet: nothing of it is on the screen any more, but
+    /// the host still has it open (`switch_comp_mode`). Shared and ending like `ascii`.
+    pub close_due: Rc<Cell<bool>>,
 }
 
 impl Comp {
     /// A composition just started: in Chinese.
     pub fn new(composition: ITfComposition, ctx: ITfContext) -> Self {
-        Self { composition, ctx, ascii: Rc::default() }
+        Self { composition, ctx, ascii: Rc::default(), close_due: Rc::default() }
+    }
+
+    /// The host takes the keys in this mode now. In English it has nothing open.
+    pub fn told(&self, ascii: bool) {
+        self.ascii.set(ascii);
+        if ascii {
+            self.close_due.set(false);
+        }
     }
 }
 
@@ -618,7 +629,7 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
 #[allow(clippy::too_many_arguments)]
 fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind, wrote: &Cell<bool>) -> Result<bool> {
     // Text may go out in front while the rest stays composed (the length limit): what is composed next is still the same composition to the host.
-    let ascii = slot.borrow().as_ref().is_some_and(|c| c.ascii.get());
+    let (ascii, close_due) = slot.borrow().as_ref().map_or((false, false), |c| (c.ascii.get(), c.close_due.get()));
     if !out.commit.is_empty() {
         let open = slot.borrow_mut().take();
         let same_ctx_open = open.as_ref().is_some_and(|c| crate::tip::same_com_identity(&c.ctx, ctx));
@@ -691,6 +702,7 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
                 }
                 let fresh = start_composition(ec, ctx, sink)?;
                 fresh.ascii.set(ascii);
+                fresh.close_due.set(close_due);
                 *slot.borrow_mut() = Some(fresh.clone());
                 // SAFETY: freshly started composition on `ctx` inside edit session `ec`.
                 let range = unsafe { fresh.composition.GetRange()? };

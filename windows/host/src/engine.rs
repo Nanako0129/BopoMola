@@ -5239,6 +5239,55 @@ pub(crate) mod tests {
         }
     }
 
+    /// Caps+Shift+letter, which key scheme 1 takes in the Zhuyin layouts, when the scheme changes under an open window. In the symbol menu with nothing composed the
+    /// core goes by the settings of now, and so does `may_eat_under_window`, exactly. In a candidate window it goes by the window's; a menu opened inside a
+    /// composition looks the same, so there the key is claimed if either takes it. The Ctrl keys of the menu are all claimed, as the core takes them.
+    #[test]
+    fn caps_shift_letters_follow_the_scheme_of_now_in_the_symbol_menu() {
+        use crate::keys::{map_key, may_eat_under_window, window_scheme, Mods};
+        use crate::testkit::{chr, kind, Direct, Snap, DOWN};
+
+        let out = |s: &Snap, config_gen: u64| Out { config_gen, candidate_selected: s.selected, candidate_vertical: s.vertical, ..empty_out(true) };
+        let caps_shift_b = map_key(0x42, Mods { caps: true, shift: true, ..Mods::default() }, false).need("a key");
+        let ctrl_comma = map_key(0xBC, Mods { ctrl: true, ..Mods::default() }, false).need("a key");
+        for layout in [0u8, 1] {
+            for (from, vertical) in [(0u8, false), (0, true), (1, false), (1, true)] {
+                let to = 1 - from;
+                let s = Settings { key_scheme: from, layout, candidate_vertical: vertical, symbol_menu: true, rerank: false, prediction: false, ..Settings::default() };
+                let core = Direct::with_settings(&s);
+                let cfg = |key_scheme, config_gen| Settings { key_scheme, ..s.clone() }.to_client_config(config_gen, 0, LEARNING_STATUS_UNAVAILABLE);
+                let composed = if layout == 0 { "su3" } else { "ne3" };
+                for menu in [true, false] {
+                    for k in [caps_shift_b, ctrl_comma] {
+                        let what = format!("layout {layout} scheme {from} to {to} vertical {vertical} menu {menu} modifiers {}", k.modifiers);
+                        let scheme = |n: u8| {
+                            // SAFETY: a live engine of this test.
+                            check(unsafe { snap(|o| core_ffi::shanjie_engine_set_key_scheme(core.0, u32::from(n), o)) }, "the scheme is set");
+                        };
+                        core.reset();
+                        scheme(from);
+                        let opened = if menu {
+                            core.key(chr('`'))
+                        } else {
+                            composed.chars().for_each(|c| drop(core.key(chr(c))));
+                            core.key(kind(DOWN))
+                        };
+                        check(opened.selected >= 0 && opened.preedit.is_empty() == menu, &format!("{what}: it is open"));
+                        let latched = window_scheme(None, &out(&opened, 1), Some(cfg(from, 1)));
+                        scheme(to);
+                        let eat = may_eat_under_window(&cfg(to, 2), latched, opened.vertical == 1, !menu, true, false, false, k);
+                        let o = core.key(k);
+                        let takes = o.handled || !o.commit.is_empty();
+                        check(eat == takes || (eat && !menu), &format!("{what}: the core takes it: {takes}"));
+                        if k == caps_shift_b {
+                            check(takes == (if menu { to } else { from } == 1), &format!("{what}: the core goes by the menu's settings of now, or the window's scheme"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn may_eat_pinyin_matches_core() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};

@@ -450,7 +450,10 @@ impl TypedAhead {
 pub(crate) trait PendingKeySessionPort<S> {
     /// Whether the host takes the keys of the open composition as English. `false` without one: every composition starts in Chinese.
     fn comp_ascii(&self) -> bool;
+    /// The host was told. In English it has no window and no unfinished syllable open any more, so `close_due` ends as well.
     fn set_comp_ascii(&mut self, ascii: bool);
+    /// A switch to English could not be passed on when it was made, and hid what the host still has open (`Comp::close_due`).
+    fn close_due(&self) -> bool;
     /// The mode the field is in by now, whatever the host was last told.
     fn ascii_wanted(&self) -> bool;
     /// `T_SET_ASCII`. Only with nothing in flight.
@@ -749,9 +752,25 @@ pub(crate) enum ModeSwitch<S> {
 /// composition stays, a window or a row closes, and to English an unfinished Zhuyin syllable is dropped. (`T_SET_ASCII` alone would make its keys
 /// English letters, which is what a lone Shift does here.) Where the core has no English inside a composition (ETen, Hanyu Pinyin, omitted finals) the host
 /// sends the composition and that ends it.
+///
+/// Back in Chinese before the host heard of the English in between (`close_due`), it is told of both, as if each had gone through when it was pressed. A
+/// `T_SET_ASCII` to the mode it is in changes nothing there: the window that is hidden here would stay open, and the next digit would pick from it.
 pub(crate) fn switch_comp_mode<S, P: PendingKeySessionPort<S>>(port: &mut P, ascii: bool) -> ModeSwitch<S> {
-    if !port.has_comp() || port.comp_ascii() == ascii {
+    if !port.has_comp() {
         return ModeSwitch::Same;
+    }
+    if port.comp_ascii() == ascii {
+        if ascii || !port.close_due() {
+            return ModeSwitch::Same;
+        }
+        return match switch_comp_mode(port, true) {
+            // It may have ended, and then there is nothing to switch back.
+            ModeSwitch::Done(there) => match switch_comp_mode(port, false) {
+                ModeSwitch::Same => ModeSwitch::Done(there),
+                back => back,
+            },
+            other => other,
+        };
     }
     let meta = |vk: u32, t_start_us: u64| PendingKeyMeta { vk, mods: 0, composing_before: true, is_shift_space: false, t_start_us };
     let mut last = None;
@@ -911,7 +930,7 @@ pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &
 /// What the end of a wait leaves to do outside a key: what was typed ahead is typed, and the composition gets into the mode of its document.
 fn finish_timer_reap<S, P: PendingKeySessionPort<S>>(port: &mut P, state: ReapState, last: Option<KeyApplied<S>>) -> TimerReapOutcome<S> {
     let wanted = port.ascii_wanted();
-    let waiting = !port.with_ahead(|q| q.is_empty()) || (port.has_comp() && port.comp_ascii() != wanted);
+    let waiting = !port.with_ahead(|q| q.is_empty()) || (port.has_comp() && (port.comp_ascii() != wanted || port.close_due()));
     if waiting && !matches!(state, ReapState::StillPending | ReapState::Voided) {
         let last = if matches!(state, ReapState::Failed | ReapState::ApplyFailed) { Some(nothing_shown(port.now_us())) } else { last };
         let (last, pending) = match type_ahead(port, last) {
@@ -3673,8 +3692,11 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn set_comp_ascii(&mut self, ascii: bool) {
         if let Some(c) = self.svc.comp.borrow().as_ref() {
-            c.ascii.set(ascii);
+            c.told(ascii);
         }
+    }
+    fn close_due(&self) -> bool {
+        self.svc.comp.borrow().as_ref().is_some_and(|c| c.close_due.get())
     }
     fn ascii_wanted(&self) -> bool {
         self.svc.effective_ascii(self.ctx)
@@ -4210,7 +4232,7 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     }
     fn note_mode(&mut self, ascii: bool) {
         if let Some(c) = self.svc.comp.borrow().as_ref() {
-            c.ascii.set(ascii);
+            c.told(ascii);
         }
     }
 }
@@ -7497,14 +7519,26 @@ impl TextService_Impl {
     /// A close goes through `take_external_close`, under the same guard as in `OnChange`.
     /// With something composed or in flight it is the same switch as in `OnChange` (`switch_composing_doc`).
     fn sync_observed_openclose(&self) -> bool {
+        self.observe_openclose();
         self.reopen_if_due();
+        self.keyboard_open()
+    }
+
+    /// A change that reached no `OnChange` yet, before anything is written over it.
+    fn observe_openclose(&self) {
         let open = self.openclose_reads_open();
         let prev = self.last_openclose.replace(open);
+        let before = self.before_openclose_change(open == prev);
+        if !before.same {
+            self.reopen_due.set(false);
+        }
+        // Closed, and not only until it is opened again for a document in Chinese.
+        let closed = !open && !(before.same && before.reopen_due);
         // WIN-PUNCT-KEYPAD-1 (§2.2): close keypad unconditionally whenever `!open`, even if `comp.is_some()` or `open == prev`.
-        if !open {
+        if closed {
             self.close_keypad_and_maybe_resume_cand(false, None);
         }
-        if !open && self.comp.borrow().is_none() && !client::has_pending_key() {
+        if closed && self.comp.borrow().is_none() && !client::has_pending_key() {
             self.release_s0_sel_if_open(None);
         }
         if open != prev && self.comp.borrow().is_none() && !client::has_pending_key() {
@@ -7519,14 +7553,10 @@ impl TextService_Impl {
             self.sync_langbar_icon(false);
         } else if open != prev {
             let thread_unfocused = self.thread_unfocused.get() || keyboard_elsewhere_now();
-            let before = self.before_openclose_change(false);
             if let OpenCloseAction::SwitchComposing { ascii } = decide_openclose_change(open, true, false, thread_unfocused, before) {
-                self.reopen_due.set(false);
                 self.switch_composing_doc(open, ascii);
-                self.reopen_if_due();
             }
         }
-        self.keyboard_open()
     }
 
     fn before_openclose_change(&self, same: bool) -> OpenCloseBefore {
@@ -7537,10 +7567,17 @@ impl TextService_Impl {
         }
     }
 
-    /// Opens `OPENCLOSE` again for a document that is in Chinese (`reopen_due`). Not inside `OnChange`, where the system refuses the write.
+    /// Opens `OPENCLOSE` again for a document that is in Chinese (`reopen_due`). Not inside `OnChange`, where the system refuses the write. A switch of the user's
+    /// that no `OnChange` has told of yet comes first: written over, it would be lost.
     fn reopen_if_due(&self) {
         if !self.reopen_due.get() || self.in_openclose_change.get() {
             return;
+        }
+        if self.openclose_reads_open() != self.last_openclose.get() {
+            self.observe_openclose();
+            if !self.reopen_due.get() {
+                return;
+            }
         }
         if let Some(mgr) = self.thread_mgr.borrow().clone() {
             // A failed write leaves it for the next chance.
@@ -7572,6 +7609,12 @@ impl TextService_Impl {
         } else if poll::frames() > 1 || !self.reconcile_comp_mode(None) {
             // Inside another call of ours, or the app refused: the window goes now, the text follows when the app lets us, at the latest before the next key.
             if ascii {
+                if self.sel_open.get() || self.unfinished_span().is_some() || cand::is_shown() {
+                    // The host still has it. Should the user be back in Chinese by then, this says that it has to go all the same.
+                    if let Some(c) = self.comp.borrow().as_ref() {
+                        c.close_due.set(true);
+                    }
+                }
                 self.cand_closed();
             }
             self.reconcile_comp_mode_later();
@@ -7585,12 +7628,12 @@ impl TextService_Impl {
         if client::has_pending_key() || client::blocked() {
             return true;
         }
-        let Some((ctx, now)) = self.comp.borrow().as_ref().map(|c| (c.ctx.clone(), c.ascii.get())) else { return true };
+        let Some((ctx, now, close_due)) = self.comp.borrow().as_ref().map(|c| (c.ctx.clone(), c.ascii.get(), c.close_due.get())) else { return true };
         if key_ctx.is_some_and(|k| !same_com_identity(k, &ctx)) {
             return true;
         }
         let ascii = self.effective_ascii(&ctx);
-        if now == ascii {
+        if now == ascii && !close_due {
             return true;
         }
         self.poller.borrow_mut().key();
@@ -10523,6 +10566,7 @@ mod tests {
         empty_escape_applied: bool,
         suppress_capture: bool,
         comp_ascii: bool,
+        close_due: bool,
         ascii_wanted: bool,
         set_ascii_calls: Vec<bool>,
         set_ascii_reply: Reply,
@@ -10587,6 +10631,7 @@ mod tests {
                 empty_escape_applied: false,
                 suppress_capture: false,
                 comp_ascii: false,
+                close_due: false,
                 ascii_wanted: false,
                 set_ascii_calls: Vec::new(),
                 set_ascii_reply: Reply::Pass,
@@ -10617,6 +10662,10 @@ mod tests {
         }
         fn set_comp_ascii(&mut self, ascii: bool) {
             self.comp_ascii = ascii && self.has_comp;
+            self.close_due &= !ascii;
+        }
+        fn close_due(&self) -> bool {
+            self.has_comp && self.close_due
         }
         fn ascii_wanted(&self) -> bool {
             self.ascii_wanted
@@ -11280,6 +11329,24 @@ mod tests {
         let mut port = composing(0);
         port.comp_ascii = true;
         assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Done(_)) && !port.comp_ascii && port.sent_keys.is_empty());
+        // Back in Chinese before the host heard of the English: it hears of both, or the window hidden here would stay open there.
+        let mut port = composing(0);
+        port.close_due = true;
+        assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Done(_)));
+        assert!(port.set_ascii_calls == [true, false] && !port.close_due && !port.comp_ascii && port.has_comp);
+        assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Same), "once");
+        // The same with a syllable whose Esc is answered late: the timer goes on with it.
+        let mut port = composing(1);
+        port.close_due = true;
+        port.key_replies.push_back(Reply::Pending);
+        assert!(matches!(switch_comp_mode(&mut port, false), ModeSwitch::Pending(None)) && port.close_due);
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Applied(_)));
+        assert!(port.set_ascii_calls == [true, false] && !port.close_due && !port.comp_ascii && port.sent_keys.len() == 1);
+        // English after all: told once.
+        let mut port = composing(0);
+        port.close_due = true;
+        assert!(matches!(switch_comp_mode(&mut port, true), ModeSwitch::Done(_)) && port.set_ascii_calls == [true] && !port.close_due);
         // No host, or one that refuses: what is composed stays as text without the syllable, and nothing stays open.
         let mut refused = out_with("", "", -1, 0, vec![]);
         refused.core_error = true;
@@ -14913,6 +14980,32 @@ mod tests {
             cand::destroy();
         }
 
+        /// Ctrl+Space twice in an app that refuses the sessions: the window is hidden here and still open in the host, which hears of it before the next key.
+        #[test]
+        fn a_window_hidden_by_a_refused_switch_is_closed_before_the_next_key() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The breaker is the whole process's: no other test may open it meanwhile.
+            let _timeouts = client::test_timeouts();
+            for window in [true, false] {
+                let rig = ModeRig::new();
+                let a = rig.focused_doc();
+                let (ctx_obj, ctx) = composing_in(&rig, &a, false);
+                rig.svc.sel_open.set(window);
+                rig.external_write(false);
+                rig.external_write(true);
+                assert!(rig.is_chinese(&a) && !rig.svc.sel_open.get());
+                let due = |rig: &ModeRig| rig.svc.comp.borrow().as_ref().map(|c| c.close_due.get());
+                assert_eq!(due(&rig), Some(window));
+                // The app grants the next one. There is no host here, so telling it ends the composition; with nothing due nobody is told.
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let before = ctx_obj.sync_write_requests.get();
+                let _ = rig.svc.settle_mode_for_key(&ctx);
+                assert_eq!((due(&rig), ctx_obj.sync_write_requests.get() - before), if window { (None, 1) } else { (Some(false), 0) });
+                rig.svc.end_own_composition();
+            }
+            cand::destroy();
+        }
+
         /// The same with a key in flight: nothing is asked of the app or the host, the switch waits for the answer, and letters are kept from the app.
         #[test]
         fn ctrl_space_behind_a_key_in_flight_waits_for_its_answer() {
@@ -14963,6 +15056,30 @@ mod tests {
             assert!(rig.open.get() == 0 && rig.svc.reopen_due.get(), "not written inside OnChange");
             assert!(rig.svc.sync_observed_openclose() && rig.open.get() == 1 && !rig.svc.reopen_due.get(), "at the next chance");
             assert!(rig.is_chinese(&a));
+
+            // The next press writes OPENCLOSE before it was opened again, and a key reads it before `OnChange` tells: that is English, not the value to write.
+            for through_the_end_of_a_composition in [false, true] {
+                let rig = ModeRig::new();
+                let a = rig.focused_doc();
+                let (_ctx_obj, _ctx) = composing_in(&rig, &a, false);
+                rig.svc.comp.borrow().as_ref().unwrap().ascii.set(true);
+                rig.svc.add_ascii_dim(&a);
+                rig.external_write(false);
+                assert!(rig.is_chinese(&a) && rig.svc.reopen_due.get());
+                rig.open.set(1);
+                if through_the_end_of_a_composition {
+                    rig.svc.reopen_if_due();
+                } else {
+                    let _ = rig.svc.sync_observed_openclose();
+                }
+                assert!(rig.svc.is_ascii_dim(&a) && !rig.svc.reopen_due.get(), "the press counts");
+                // The late call of `OnChange` changes nothing any more.
+                rig.svc.OnChange(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE).unwrap();
+                assert!(rig.svc.is_ascii_dim(&a));
+                // And the one after that is Chinese again.
+                rig.external_write(false);
+                assert!(rig.is_chinese(&a));
+            }
 
             // Nothing of it outlives the instance's activation.
             rig.svc.reopen_due.set(true);

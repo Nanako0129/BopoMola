@@ -234,6 +234,9 @@ struct App {
     /// The user is in English, and the host takes the composition's keys so.
     ascii: bool,
     comp_ascii: bool,
+    /// The app refuses the edit sessions that are asked for outside a key, and what that leaves to do (`Comp::close_due`).
+    refuses: bool,
+    close_due: bool,
     /// The core keeps English inside a composition on this layout.
     ascii_on: bool,
     /// Where the unfinished syllable lies in `preedit`.
@@ -300,7 +303,7 @@ impl App {
         engine.set_english(true).unwrap();
         engine.set_letter_select(letters).unwrap();
         let host = Host { engine, now: 1_000, free_at: 0, pauses, long: 12, answers: VecDeque::new(), keys_seen: 0, switches, english: true, gone: None, config: ClientConfig::default() };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, ascii: false, comp_ascii: false, ascii_on: matches!(layout, Layout::Standard | Layout::Flypy), unfinished: (0, 0), ahead: TypedAhead::new(), window_scheme: None, seen: Seen::default() }
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, letters_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin), key_scheme: None, held: 0, mark_seen: false, down: 0, is_repeat: false, eat_repeats_of: None, keypad: false, ascii: false, comp_ascii: false, refuses: false, close_due: false, ascii_on: matches!(layout, Layout::Standard | Layout::Flypy), unfinished: (0, 0), ahead: TypedAhead::new(), window_scheme: None, seen: Seen::default() }
     }
 
     /// With marking on, and the user's words in `dir`.
@@ -359,7 +362,13 @@ impl App {
     /// `Ctrl+Space`, as `TextService::switch_composing_doc` does it.
     fn ctrl_space(&mut self) {
         self.ascii = !self.ascii;
-        if self.link.inflight.is_empty() {
+        if self.refuses {
+            // A composition with nothing in flight.
+            if self.ascii {
+                self.close_due |= self.window || self.unfinished.1 > 0;
+                (self.window, self.page_keys, self.window_scheme) = (false, false, None);
+            }
+        } else if self.link.inflight.is_empty() {
             self.reconcile();
         } else {
             self.ahead.push_switch(self.ascii);
@@ -511,6 +520,10 @@ impl PendingKeySessionPort<()> for App {
     }
     fn set_comp_ascii(&mut self, ascii: bool) {
         self.comp_ascii = ascii && self.has_comp();
+        self.close_due &= !ascii;
+    }
+    fn close_due(&self) -> bool {
+        self.has_comp() && self.close_due
     }
     fn ascii_wanted(&self) -> bool {
         self.ascii
@@ -593,6 +606,7 @@ impl PendingKeySessionPort<()> for App {
         self.preedit = out.preedit.clone();
         self.unfinished = (out.unfinished_span_utf16_start, out.unfinished_span_utf16_len);
         self.comp_ascii &= !self.preedit.is_empty();
+        self.close_due &= !self.preedit.is_empty();
         if out.candidate_selected >= 0 {
             self.window_seen = true;
             self.letters_seen |= out.candidate_keys == 1;
@@ -850,6 +864,58 @@ fn ctrl_space_goes_on_in_the_same_composition() {
         assert!(!a.window && a.has_comp() && a.comp_ascii, "{open}");
         a.line("OK");
         assert!(a.text().ends_with("OK") && !a.window && a.sent.is_empty(), "{open}: {}", a.text());
+    }
+}
+
+/// Ctrl+Space to English and back while the app refuses the edit sessions: the window is hidden, and the host heard of neither. The digit typed next must not
+/// pick from that window. It all comes out as if both had gone through at once, in every layout, also when the host pauses just then.
+#[test]
+fn a_digit_does_not_pick_from_a_window_hidden_by_a_refused_switch() {
+    let lines = [
+        (Layout::Standard, "ji3~", "1"),
+        (Layout::Standard, "ji3e03~", "2u/3"),
+        (Layout::Standard, "ji3s", "u3"),
+        (Layout::Standard, "ji3", "1"),
+        (Layout::Eten, "x-3~", "1"),
+        (Layout::Flypy, "nihk", "1"),
+        (Layout::Flypy, "nih", "k1"),
+        (Layout::Pinyin, "nihao", "1"),
+    ];
+    for (layout, before, after) in lines {
+        let run = |refuses: bool, pause: bool| {
+            let mut a = App::new(layout, false, Vec::new(), None);
+            a.line(before);
+            let shown = a.window;
+            if before.ends_with('~') {
+                assert!(shown, "{before}: the window is open");
+            }
+            a.refuses = refuses;
+            a.line("^");
+            assert!(!a.window, "{before}");
+            a.line("^");
+            // The app grants the session of the next key.
+            a.refuses = false;
+            if pause {
+                a.stall(1_500);
+            }
+            for c in after.chars() {
+                // In the pinyin layouts a digit is not sent behind others; the typist sees that nothing happened and presses it again.
+                if a.pinyin {
+                    a.settle();
+                }
+                a.line(&c.to_string());
+            }
+            a.settle();
+            assert!(!a.close_due, "{before}");
+            (a.text(), a.sent.clone(), a.window, a.host.engine.key(CoreKey { kind: KeyKind::Enter, ch: '\0', modifiers: 0 }).unwrap().commit)
+        };
+        let want = run(false, false);
+        for pause in [false, true] {
+            assert_eq!(run(true, pause), want, "{before}^^{after}, pause {pause}");
+        }
+        if before == "ji3~" {
+            assert_eq!(want.0, "我ㄅ", "a tone-less ㄅ, and no candidate");
+        }
     }
 }
 

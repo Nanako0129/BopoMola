@@ -340,13 +340,18 @@ pub fn window_scheme(latched: Option<WindowScheme>, out: &shanjie_win_proto::Out
 /// [`may_eat_in_mode`] with a candidate window open that was opened under `window_scheme`. Where that is not known, a key counts that the core takes under
 /// either scheme, because one that is let go although the core wants it is lost in every app, and one that is claimed for nothing only in an IMM32 app. (Key
 /// scheme 2, which the Windows settings do not have, takes no Ctrl key that neither 0 nor 1 takes.)
+///
+/// Without a composition the window is the symbol menu or the entered row behind a commit, and the core goes by the settings of now. The symbol menu does that for
+/// Caps+Shift+letter inside a composition too, where a candidate window goes by its own scheme, and the two look the same: both count for a key without Ctrl.
 #[allow(clippy::too_many_arguments)]
 pub fn may_eat_under_window(cfg: &ClientConfig, window_scheme: Option<WindowScheme>, page_keys_open: bool, composing: bool, window: bool, full_width: bool, ascii_mode: bool, k: Key) -> bool {
     let under = |key_scheme| may_eat_in_mode(&ClientConfig { key_scheme, ..*cfg }, composing, window, full_width, ascii_mode, k);
-    match window_scheme.filter(|_| window) {
+    match window_scheme.filter(|_| window && composing) {
         None => under(cfg.key_scheme),
         // `page_keys_open`: an upright window.
-        Some(WindowScheme::Known { scheme, config_gen }) if config_gen == cfg.config_gen || (page_keys_open && cfg.layout <= 1) => under(scheme),
+        Some(WindowScheme::Known { scheme, config_gen }) if config_gen == cfg.config_gen || (page_keys_open && cfg.layout <= 1) => {
+            under(scheme) || (k.modifiers & MOD_CONTROL == 0 && under(cfg.key_scheme))
+        }
         Some(_) => under(0) || under(1),
     }
 }
