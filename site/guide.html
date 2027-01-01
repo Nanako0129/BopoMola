@@ -69,7 +69,7 @@
 <div class="doc-body">
 
 <h1>善解輸入法使用說明</h1>
-<p class="sub">善解（v1.4.0）在 Mac 與 Windows 上怎麼打字。每一節寫它做什麼、預設值、在哪裡開關、從哪一版起有。Mac 版設定在輸入選單的「善解設定…」，Windows 版在工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」（按鍵預設照微軟注音習慣，可在設定的「按鍵習慣」切回 Mac，差異整理見<a href="/install#windows">安裝頁 Windows 版</a>）。剛裝好想快速上手（含中英混打怎麼設定），可以先看 5 分鐘<a href="/start">新手教學</a>。</p>
+<p class="sub">善解（v1.4.1）在 Mac 與 Windows 上怎麼打字。每一節寫它做什麼、預設值、在哪裡開關、從哪一版起有。Mac 版設定在輸入選單的「善解設定…」，Windows 版在工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」（按鍵預設照微軟注音習慣，可在設定的「按鍵習慣」切回 Mac，差異整理見<a href="/install#windows">安裝頁 Windows 版</a>）。剛裝好想快速上手（含中英混打怎麼設定），可以先看 5 分鐘<a href="/start">新手教學</a>。</p>
 
 <details class="doc-toc-mobile">
   <summary>本頁內容（12 節）</summary>
@@ -95,11 +95,12 @@
 <p>整句打注音，善解每一鍵都在本機重新選出整句；組字區的字都還能改，按 <kbd>Enter</kbd> 才送出。</p>
 <ul>
 <li><strong>鍵盤排列</strong>（輸入選單或設定 → 一般 → 鍵盤）：支援標準注音、倚天鍵盤、雙拼（內建微軟雙拼、國標雙拼，可匯入自訂方案，例如 Rime 公開的<a href="https://raw.githubusercontent.com/rime/rime-double-pinyin/master/double_pinyin_flypy.schema.yaml">小鶴雙拼方案檔</a>）與無聲調連續漢語拼音。</li>
+<li><strong>漢語拼音展開候選</strong>：橫排候選時，按 <kbd>]</kbd> 或 <kbd>↓</kbd> 展開成 5 列、每列 9 個，用方向鍵移動；按 <kbd>[</kbd> 或 <kbd>Esc</kbd> 收回成一列。組字區空著時，這兩個鍵照樣打標點。<span class="ver-note">（v1.4.1 起）</span></li>
 <li><strong>送出與換行</strong>：<kbd>Enter</kbd> 送出整句。Mac 按鍵習慣下，<kbd>Shift</kbd><kbd>Enter</kbd> 送出後再換行，只打注音還沒選字時按 <kbd>Enter</kbd> 照畫面上顯示的送出<span class="ver-note">（v0.4.0 起）</span>；Windows 預設微軟注音習慣下，<kbd>Shift</kbd><kbd>Enter</kbd> 照原樣送出組字不換行，未完成音節時按 <kbd>Enter</kbd> 不動作（音節留著）。</li>
 <li><strong>刪除與清空</strong>：音節還沒打完時，<kbd>Backspace</kbd> 逐個刪注音符號；打完的字一次刪一個<span class="ver-note">（v0.2.1 起）</span>。<kbd>Esc</kbd> 清空組字區。</li>
 <li><strong>單打聲調符號</strong>：組字區是空的時候按聲調鍵，直接打出聲調符號。<span class="ver-note">（v0.2.0 起）</span></li>
 <li><strong>組字區上限</strong>：插入第 128 個單位時整段送出並清空組字區，三種按鍵習慣相同<span class="ver-note">（微軟注音習慣 v1.4.0 起，之前最多留 31 個；其他習慣 v0.6.0 起，之前為 40）</span>。</li>
-<li id="mark-word"><strong>圈選加詞</strong>（Windows 與 Linux 在設定的「一般」，macOS 在「選字記憶」；Windows 在微軟注音習慣下預設開，macOS 與 Linux 預設關）：組字時按住 <kbd>Shift</kbd>，用 <kbd>←</kbd> <kbd>→</kbd> 或 <kbd>Home</kbd>、<kbd>End</kbd> 圈選 2 到 8 個中文字，按 <kbd>Enter</kbd> 加進自訂詞。文字留在組字區，再按一次 <kbd>Enter</kbd> 才送出；圈選中按 <kbd>Esc</kbd> 取消圈選，按 <kbd>Backspace</kbd> 或 <kbd>Delete</kbd> 刪掉圈起來的字。適用標準與倚天排列；雙拼要加詞，先切到標準或倚天。加好的詞見<a href="#user-words">自訂詞</a>。<span class="ver-note">（v1.4.0 起）</span></li>
+<li id="mark-word"><strong>圈選加詞</strong>（Windows 與 Linux 在設定的「一般」，macOS 在「選字記憶」；Windows 在微軟注音習慣下預設開，macOS 與 Linux 預設關）：組字時按住 <kbd>Shift</kbd>，用 <kbd>←</kbd> <kbd>→</kbd> 或 <kbd>Home</kbd>、<kbd>End</kbd> 圈選 2 到 8 個中文字，按 <kbd>Enter</kbd> 加進自訂詞。文字留在組字區，再按一次 <kbd>Enter</kbd> 才送出；圈選中按 <kbd>Esc</kbd> 取消圈選，按 <kbd>Backspace</kbd> 或 <kbd>Delete</kbd> 刪掉圈起來的字。適用標準與倚天排列；雙拼與漢語拼音不能圈選，請在設定的<a href="#user-words">自訂詞</a>直接輸入。<span class="ver-note">（v1.4.0 起）</span></li>
 <li><strong>讀音機率解碼</strong>（預設啟用，語意校正關著也生效）：每一鍵的整句選字都會把「這個字讀成你打的音的機率」算進去，讀音對不上你打的音的字比較不會被選上。<span class="ver-note">（v0.7.0 起）</span></li>
 </ul>
 
@@ -177,7 +178,9 @@
 <li>句首學到的詞要後面接的音相同才加分，單字只在緊接兩個漢字的前文後面記（v0.4.2）；v0.7.0 起，在句首改選的單一個字也會記住，語意校正開著時，下次在句首、後面接同樣的音，它比較容易被選上。</li>
 <li>逐字改選拼出的 2–4 字詞學成新詞，下次直接打得出來（v0.5.0）。</li>
 <li>忘記與清除：macOS 在候選窗按 <kbd>⌘</kbd><kbd>⌫</kbd> 忘記一個詞，輸入選單的「清除選字記憶…」可全部刪掉（刪之前會先確認）；Windows 版無單詞忘記快捷鍵，可在設定程式的「選字記憶」頁或工作列「解／英」圖示右鍵選單的「清除選字記憶…」全部清除（刪之前會先確認）。</li>
-<li id="user-words"><strong>自訂詞</strong>：用<a href="#mark-word">圈選加詞</a>加的詞，和選字記憶分開存，最多 5,000 個。標準與倚天排列的候選窗會把它排在同長度候選的最前面；雙拼也打得出來，漢語拼音排列不使用。設定裡的「自訂詞」可以搜尋、移除或全部清除；清除選字記憶不會刪掉自訂詞。<span class="ver-note">（v1.4.0 起）</span></li>
+<li id="user-words"><strong>自訂詞</strong>：和選字記憶分開存，最多 5,000 個。標準與倚天排列的候選窗會把它排在同長度候選的最前面，雙拼與漢語拼音也打得出來（漢語拼音最長 6 個字，自 v1.4.1 起）。設定 → 選字記憶 →「自訂詞」可以搜尋、移除或全部清除；清除選字記憶不會刪掉自訂詞。<span class="ver-note">（v1.4.0 起）</span></li>
+<li id="add-words"><strong>在設定裡加詞</strong>（設定 → 選字記憶 →「自訂詞」）：輸入 2 到 8 個中文字，會自動填入注音，讀音不對可以直接改，再按「加入」。標準與倚天排列時，在注音欄按鍵就是注音符號；一聲按空白鍵。按「匯入…」可以一次加進 CSV 或 TSV 檔裡的詞：UTF-8、每行一個詞和它的注音；先預覽新增、重複與無效各有幾個，按「確認匯入」才寫入。<span class="ver-note">（v1.4.1 起）</span></li>
+<li id="inspect"><strong>詞彙排序查詢</strong>（設定 → 選字記憶）：輸入一個詞或注音，列出同音詞的順序、分數、來源，以及套用了哪些規則，例如照前文記得、自訂詞或詞包。分數越高排越前，負數越接近 0 越高。只供查詢，不會改動選字記憶。<span class="ver-note">（v1.4.1 起）</span></li>
 <li>密碼欄與安全輸入時停止學習，也不能加自訂詞。學習檔放在哪、裡面有什麼，見<a href="/privacy#learning">隱私與資料</a>。</li>
 </ul>
 
@@ -188,7 +191,7 @@
 <li><strong>「未完成音節顯示原始按鍵」</strong>（預設關閉，設定 → 選字；僅於標準排列＋中英混打開＋可省略韻母關時啟用）：還沒按聲調鍵或空白鍵完成音節前先顯示原本打的英文字母（例如打 <code>s u</code> 先顯示 <code>su</code>，接 <code>3</code> 仍轉成「你」），不改變選字，<kbd>Backspace</kbd> 一次刪一個畫面上的按鍵；Mac 按鍵習慣下按 <kbd>Enter</kbd> 或離開輸入欄位直接送出畫面上的文字，Windows 預設微軟注音習慣下按 <kbd>Enter</kbd> 維持不送出未完成音節、離開輸入欄位時送出。<span class="ver-note">（v1.2.0 起）</span></li>
 <li><strong>「重複打同一個位置算英文」</strong>（預設關閉，設定 → 選字）：開著時，連打同一個注音位置（含重打改錯的注音）也會轉成英文；常見英文如 <code>ok</code>、<code>gta6</code> 現在即使關閉也打得出來（見下一項）。<span class="ver-note">（v0.6.1 新增，v0.7.0 起預設關；免開即打出自 v0.9.0 起）</span></li>
 <li><strong>免切英文直接打出常見英文</strong>（預設啟用，無單獨開關）：一串按鍵當注音拼不成一個字時，按空白或聲調鍵完成那個字，會比較這串鍵當英文與當注音的可能性，英文明顯比較可能就打成英文（涵蓋重打同一位置如 <code>speech</code>、<code>ok</code>、<code>test</code>，以及鍵序顛倒如 <code>ls</code>）；代價是快打時少數顛倒注音也會變英文。<span class="ver-note">（v0.9.0 起）</span></li>
-<li><strong>完整保留整串按鍵</strong>：轉成英文時不再遺失被蓋掉的鍵（例如 <code>meeting</code> 加空白會完整送出 <code>meeting</code>，不會只剩 <code>mig</code>）。自動轉成英文的那一段立刻按 <kbd>Esc</kbd> 可退回注音；<code>meeting</code> 這類整串照打送出的英文按 <kbd>Esc</kbd> 清掉組字區。<span class="ver-note">（v0.9.0 起）</span></li>
+<li><strong>完整保留整串按鍵</strong>：轉成英文時不再遺失被蓋掉的鍵（例如 <code>meeting</code> 加空白會完整送出 <code>meeting</code>，不會只剩 <code>mig</code>）。全是聲母的英文（例如 <code>bearer</code>）、<code>f1</code>、<code>r2d2</code> 這類收錄在英文表裡的英數詞，以及超過 31 個鍵的長串，自 v1.4.1 起也會完整留住；按 <kbd>↓</kbd> 可以選回注音。自動轉成英文的那一段立刻按 <kbd>Esc</kbd> 可退回注音；<code>meeting</code> 這類整串照打送出的英文按 <kbd>Esc</kbd> 清掉組字區。<span class="ver-note">（v0.9.0 起）</span></li>
 <li><strong>「快打時鍵序顛倒不當英文」</strong>（預設開啟，設定 → 選字）：快打時同一個字的注音鍵先後顛倒（ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理；開著時 <code>ls</code>、<code>mv</code> 這類字要按 <kbd>Shift</kbd> 打（Mac 按鍵習慣，或 Windows 組字區空著時起頭），其中英文明顯比較可能的（例如 <code>ls</code>）按空白完成時不按 Shift 也會打成英文。<span class="ver-note">（v0.6.1 起；空白完成自 v0.9.0 起）</span></li>
 <li><strong>「依按鍵順序判斷英文」</strong>（預設開啟，設定 → 選字）：打了聲調鍵才發現音節不存在時，整段變成英文。<span class="ver-note">（v0.6.1 起）</span></li>
 <li><strong><kbd>Shift</kbd>＋字母開英文段</strong>：Mac 按鍵習慣（或 Windows 預設微軟注音習慣於組字區空著時起頭）按 <kbd>Shift</kbd>＋字母打一段英文，<kbd>Backspace</kbd> 逐字母刪<span class="ver-note">（v0.4.5 起）</span>；Windows 預設微軟注音習慣下，組字中途按 <kbd>Shift</kbd>＋字母只會插入一個半形大寫字母單位（照微軟注音），不會開英文段，<kbd>Backspace</kbd> 整個刪掉；要打整段英文，請在組字區空著時起頭、切到英文（<kbd>Ctrl</kbd>＋空白鍵或工作列「解／英」圖示），或把設定 → 一般 →「組字中按 Shift＋字母」改成「開始打英文」<span class="ver-note">（v1.4.0 起；標準排列、開著中英混打時）</span>。</li>
@@ -198,7 +201,8 @@
   macOS 開啟後，開關下面的「用哪一側的 Shift」可選左右都可（預設）、只有右邊或只有左邊，沒選的那一側單按不會切換；游標上方短暫顯示「英」或「中」（各 App 獨立記憶；換 App 或停打 30 秒以上再打會再提示）；切換時組字區的字留著，英文接在後面，切回中文繼續打、按 <kbd>Enter</kbd> 整串送出（中英混打關著時也一樣）。還沒打完的注音：中英混打關著時丟掉，不會送進文件；中英混打開著時變成英文的開頭。倚天鍵盤或開著「可省略韻母」時例外：切換前會先送出組字區，還沒打完的注音一律丟掉。
   Windows 與 <kbd>Ctrl</kbd>＋空白鍵及工作列「解／英」圖示雙向同步（含系統 Shift 熱鍵衝突偵測），切換時於游標旁顯示朱紅印章「中／英」提示（換視窗或停打 30 秒以上後再打也會提示一次）；預設微軟注音習慣下，Caps Lock 開啟時在中文模式仍可輸入注音，切到英文模式後可打大寫英文。<span class="ver-note">（macOS v0.6.1 新增、v0.7.0 起預設關、v1.0.0 起可選單側；Windows v1.1.0 起支援、v1.2.0 起預設開、v1.3.0 起 Caps Lock 規則對齊）</span></li>
 <li><strong>數字列直接打數字</strong>：標準排列下直接打出數字（「2026年1月15日」「3.14」），打完數字預測列接上可能的詞。<span class="ver-note">（v0.5.0 起）</span></li>
-<li><strong>英文正式大小寫</strong>（預設開啟，無單獨開關）：在英文段裡按著 <kbd>Shift</kbd> 打第一個字母的 <code>Chatgpt</code>、<code>Github</code>、<code>Macos</code>（Mac 按鍵習慣隨時可用；Windows 預設微軟習慣需在組字區空著時起頭；全小寫打成英文的也一樣），會自動寫成 <code>ChatGPT</code>、<code>GitHub</code>、<code>macOS</code>（收錄兩百多個常見產品、品牌與縮寫，以及幾個名字的英文寫法）；特地打的其他大小寫（例如全大寫）不改，按 <kbd>↓</kbd> 可換回照打的寫法；macOS 單按 <kbd>Shift</kbd> 切到英數時打的英文不改。<span class="ver-note">（v0.8.0 起）</span></li>
+<li><strong>英文裡的撇號與標點</strong>：英文打到一半可以直接打撇號，例如 <code>Where's</code>、<code>don't</code>。英文或數字還沒斷開時按全形標點鍵（<kbd>Ctrl</kbd>＋<code>,</code> 等，或 macOS 的 <kbd>Option</kbd>＋符號），會先結束前面那一段再接上標點。<span class="ver-note">（v1.4.1 起）</span></li>
+<li><strong>英文正式大小寫</strong>（預設開啟；v1.4.1 起 macOS 可在設定 → 選字關掉「自動套用英文正式寫法」，或把想照打的字加進「保留小寫清單」，最多 500 個；Windows 與 Linux 無單獨開關）：在英文段裡按著 <kbd>Shift</kbd> 打第一個字母的 <code>Chatgpt</code>、<code>Github</code>、<code>Macos</code>（Mac 按鍵習慣隨時可用；Windows 預設微軟習慣需在組字區空著時起頭；全小寫打成英文的也一樣），會自動寫成 <code>ChatGPT</code>、<code>GitHub</code>、<code>macOS</code>（收錄兩百多個常見產品、品牌與縮寫，以及幾個名字的英文寫法）；特地打的其他大小寫（例如全大寫）不改，按 <kbd>↓</kbd> 可換回照打的寫法；macOS 單按 <kbd>Shift</kbd> 切到英數時打的英文不改。<span class="ver-note">（v0.8.0 起）</span></li>
 <li><strong>中英混合詞</strong>（預設開啟，無單獨開關）：英文後面接著打中文讀音直接出合起來的詞<span class="ver-note">（v0.9.1 起；v0.8.0、v0.9.0 要按 <kbd>↓</kbd> 從清單挑，現在 <kbd>↓</kbd> 清單第一項也是它）</span>：在 Mac 按鍵習慣（或 Windows 組字區空著時）按著 <kbd>Shift</kbd> 打 <code>K</code> 接「書」出「K書」、<code>cp</code> 加「值」出「CP值」、<code>sim</code> 加「卡」出「SIM卡」；共 82 個（84 組讀音），包含 T恤、Q版、X光、OK繃、PO文 這類字母開頭的詞<span class="ver-note">（v0.9.1 新增 55 個）</span>，另有 QR碼、PDF檔、hold住、get不到 等。後面接著打字時會與後續字一起選字（例如「K書」再打「是」出「K書是」）。英文要先成為英文段：按著 <kbd>Shift</kbd> 起頭（Mac 按鍵習慣，或 Windows 組字區空著時），或是被判成英文。<span class="ver-note">（v0.8.0 起）</span></li>
 <li><strong>中英文之間自動加空格</strong>（預設關閉，設定 → 選字）：「我用claude寫」自動送出成「我用 claude 寫」。macOS 用單按 <kbd>Shift</kbd> 切到英文再打時，漢字後的第一個英文字母或數字也會補上空格（如「說 A100」）；終端機與有 Vim 模式的編輯器不補。<span class="ver-note">（v0.5.0 起；單按 Shift 補白自 v1.0.0 起）</span></li>
 </ul>
@@ -214,7 +218,7 @@
 <tr><td>經典台詞</td><td class="num">270</td><td>關</td><td>電影台詞，原句和常打的說法都收（v0.6.1）</td></tr>
 <tr><td>美妝與保養</td><td class="num">454</td><td>開</td><td>保養、彩妝、香水、美髮的成分、質地、功效、產品俗稱與品牌中文名（v0.7.0），例如「眉彩膏」「細閃」</td></tr>
 <tr><td>迷因與實況用語</td><td class="num">107</td><td>開</td><td>迷因、口頭禪與實況用語，整個詞當作詞條收，例如「可是瑞凡」「計畫通」；也收政治綽號與梗、成人與毒品梗、粗口與貶義詞（v0.8.0 起）</td></tr>
-<tr><td>醫學與藥品</td><td class="num">16,958</td><td>關</td><td>醫療口語、熱門用語、台灣藥名與醫學名詞（v1.1.0 起；Windows 版 v1.2.0 起），例如「心測」「瘦瘦針」</td></tr>
+<tr><td>醫學與藥品</td><td class="num">16,972</td><td>關</td><td>醫療口語、熱門用語、台灣藥名與醫學名詞（v1.1.0 起；Windows 版 v1.2.0 起），例如「心測」「瘦瘦針」；v1.4.1 起補回「內痔」等日常用詞。開著時，日常句子偶爾會被同音的醫療詞搶走</td></tr>
 <tr><td>法律與法規</td><td class="num">547</td><td>關</td><td>台灣現行法規名稱、簡稱與常見法律程序用語（v1.2.0 起）</td></tr>
 <tr><td>命理與占星</td><td class="num">1,899</td><td>關</td><td>命理、星宿、易經、風水、占星與塔羅用語（v1.3.0 起）</td></tr>
 <tr><td>動畫迷因台詞</td><td class="num">1,037 句</td><td>關</td><td>海綿寶寶台灣配音與 MyGO!!!!!／Ave Mujica 繁中字幕的短句（v1.3.0 起；v1.4.0 起 1,037 句，之前 110 句），例如「是這樣沒錯但不是這樣」</td></tr>
@@ -225,7 +229,7 @@
 
 <h2 id="fuzzy">模糊輸入與讀音容錯</h2>
 <ul>
-<li>模糊輸入（v0.6.0，預設全關，設定 → 選字 →「模糊輸入」）：ㄣ／ㄥ、ㄓ／ㄗ、ㄔ／ㄘ、ㄕ／ㄙ 四組模糊音，以及「鄰鍵打錯」（只適用標準排列）。</li>
+<li>模糊輸入（v0.6.0，預設全關，設定 → 選字 →「模糊輸入」）：ㄣ／ㄥ、ㄓ／ㄗ、ㄔ／ㄘ、ㄕ／ㄙ 四組模糊音，以及「鄰鍵打錯」（只適用標準排列；v1.4.1 起除了左右，也猜上下排相鄰的鍵，開著時 <code>so</code>、<code>go</code> 這類字會變成中文，要英文請按住 <kbd>Shift</kbd> 打；Windows 預設的按鍵習慣下，組字中請先切到英文）。</li>
 <li>「單一注音打錯」（v1.0.0 起，預設關，模糊輸入的選項，標準與倚天排列都適用）：打出詞庫沒有的讀音時，把聲母、介音或韻母換一個符號來猜。</li>
 <li>變調與口語讀音（預設開，設定 → 選字 →「模糊輸入」的「變調與口語讀音」可以關；v0.9.0 叫「三聲變調」）：口語的輕聲與疊字讀法照唸的打也會出對的詞，例如 ㄌㄧˋ ㄏㄞ˙ 是「厲害」、ㄖㄜˋ ㄊㄥ ㄊㄥ 是「熱騰騰」；兩個上聲連在一起時前一個字唸成陽平，照唸的打也會出對的詞，例如 ㄨㄛˊ ㄒㄧㄤˇ 是「我想」、ㄒㄧㄠˊ ㄐㄧㄝ˙ 是「小姐」、ㄓㄢˊ ㄌㄢˊ ㄍㄨㄢˇ 是「展覽館」；照本調打的照舊。「那個」打 ㄋㄟˋ ㄍㄜ˙、「哪個」打 ㄋㄟˇ ㄍㄜ˙ 這類「這／那／哪」接量詞的合音讀法也會出對的詞。組字區裡打數字的功能開著時，全用數字鍵打出來的變調音節（例如 ㄓㄢˊ <code>5 0 6</code>）要打本調才是字；全用數字鍵打出來的輕聲音節（例如 ㄅㄢ˙ <code>1 0 7</code>、ㄓㄚ˙ <code>5 8 7</code>）照舊是數字，「民國 107 年」不會變成字。</li>
 <li>輕聲容錯（v0.6.0，一律生效）：只有輕聲讀音的詞打成本調也打得出來；ㄐㄧㄝˊ ㄓㄚ 打得出「結紮」。</li>
@@ -234,8 +238,8 @@
 
 <h2 id="update">更新</h2>
 <ul>
-<li>「自動檢查更新」（macOS 與 Windows 預設皆開，設定 → 關於）：每天最多連線一次，到 GitHub 讀取有沒有新版本；有新版本時於設定 → 關於顯示，macOS 輸入選單與 Windows 工作列「解／英」圖示右鍵選單也會列出「有新版本 X，按此更新…」。</li>
-<li>新版本系統通知（設定 → 關於，預設開，要先開著「自動檢查更新」；macOS 為「有新版本時通知我」，v0.8.0 起；Windows 為「有新版本時顯示系統通知」，v1.0.0 起）：有新版本時發送系統通知。macOS 點了就開始下載更新，第一次會由系統詢問是否允許通知（系統設定關了通知時，關於頁會提示並附「打開通知設定」）；Windows 不會在背景自動下載或安裝，點擊通知或「前往下載」會打開 GitHub Releases 頁面，由你自行下載新的安裝檔執行。</li>
+<li>「自動檢查更新」（macOS 與 Windows 預設皆開，設定 → 關於）：依「檢查頻率」到 GitHub 讀取有沒有新版本，可選每小時、每 6 小時、每天（預設）、每 3 天、每週或每月（v1.4.1 起；之前固定每天最多一次）；有新版本時於設定 → 關於顯示，macOS 輸入選單與 Windows 工作列「解／英」圖示右鍵選單也會列出「有新版本 X，按此更新…」。</li>
+<li>新版本系統通知（設定 → 關於，預設開，要先開著「自動檢查更新」；macOS 為「有新版本時通知我」，v0.8.0 起；Windows 為「有新版本時顯示系統通知」，v1.0.0 起）：有新版本時發送系統通知，同一版每天最多提醒一次；v1.4.1 起通知上有「立即更新」與「稍後」。macOS 點了就開始下載更新，第一次會由系統詢問是否允許通知（系統設定關了通知時，關於頁會提示並附「打開通知設定」）；Windows 從 v1.4.1 起，按「立即更新」會下載安裝檔，核對雜湊與數位簽章後打開安裝程式；下載不了時可以按「改用瀏覽器下載」。沒有按下就不會下載或安裝。v1.4.0 以前要自己到 GitHub Releases 下載安裝檔。</li>
 </ul>
 
 <p class="next"><a href="/faq">常見問題 →</a><a href="/how">怎麼選字 →</a></p>
@@ -309,7 +313,7 @@
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-29">2026-12-29</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2027-01-02">2027-01-02</time></span>
     </div>
   </div>
 </footer>
