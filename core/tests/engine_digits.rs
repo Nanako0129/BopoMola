@@ -387,8 +387,14 @@ fn row31_a_syllable_that_is_only_a_letter_word_is_not_a_syllable() {
 }
 
 #[test]
-fn row33_a_key_that_cannot_follow_ends_the_digits() {
+fn row33_a_late_medial_joins_the_syllable_only_with_the_guard() {
     let mut e = eng();
+    let o = run(&mut e, &script("r33"));
+    assert_eq!(o.preedit, "ㄉㄧㄢ");
+    assert!(syls(&e).is_empty(), "no digit tokens before the tone");
+    assert_eq!(run(&mut e, "3").preedit, "點");
+    e.reset(ResetMode::Discard);
+    e.set_english_reversal_guard(false).unwrap();
     let o = run(&mut e, &script("r33"));
     assert_eq!(syls(&e), toks(&["_punct_2", "_punct_0"]));
     assert_eq!(o.preedit, "20ㄧ", "the unfinished syllable is ㄧ behind the two tokens");
@@ -1126,6 +1132,62 @@ fn screens(e: &mut Engine, left: &str, script: &str) -> (Vec<String>, String) {
     (pre, commit)
 }
 
+/// docs/spec/english-mixed.md §7.4 "介音晚到": the medial typed behind an initial and a final that show as Zhuyin joins them at once.
+#[test]
+fn a_medial_typed_after_the_final_still_belongs_to_the_syllable() {
+    let mut e = app();
+    for scheme in 0..=2 {
+        e.set_key_scheme(scheme).unwrap();
+        for (keys, prefix, full, expected) in
+            [("2 . u _", "ㄉㄡ", "ㄉㄧㄡ", "丟"), ("1 / u _", "ㄅㄥ", "ㄅㄧㄥ", "冰"), ("2 / j _", "ㄉㄥ", "ㄉㄨㄥ", "東"), ("5 0 j _", "ㄓㄢ", "ㄓㄨㄢ", "專")]
+        {
+            let (pre, sent) = screens(&mut e, "", keys);
+            assert_eq!(&pre[1..], &[prefix, full, expected], "{keys} scheme={scheme}");
+            assert!(sent.is_empty());
+        }
+        for order in ["2 j 0", "2 0 j"] {
+            for (tone, reading) in [("_", "ㄉㄨㄢ"), ("3", "ㄉㄨㄢˇ"), ("4", "ㄉㄨㄢˋ")] {
+                let (pre, sent) = screens(&mut e, "", &format!("{order} {tone}"));
+                assert_eq!(pre[2], "ㄉㄨㄢ", "{order} scheme={scheme}");
+                assert_eq!(e.syllables(), [reading], "{order} {tone} scheme={scheme}");
+                assert!(sent.is_empty());
+            }
+        }
+    }
+    let (pre, _) = screens(&mut e, "", "2 0 j BS j _");
+    assert_eq!(pre, ["ㄉ", "ㄉㄢ", "ㄉㄨㄢ", "ㄉㄢ", "ㄉㄨㄢ", "端"]);
+    let (pre, _) = screens(&mut e, "", "j i 3 5 / j _");
+    assert_eq!(pre[4..6], ["我ㄓㄥ", "我ㄓㄨㄥ"], "behind a syllable of the same composition");
+    assert_eq!(e.syllables(), ["ㄨㄛˇ", "ㄓㄨㄥ"]);
+    e.set_prediction(true).unwrap();
+    e.reset(ResetMode::Discard);
+    let ordered = run(&mut e, "2 j 0 Down");
+    e.reset(ResetMode::Discard);
+    let late = run(&mut e, "2 0 j Down");
+    assert!(!ordered.candidates.is_empty());
+    assert_eq!(late.candidates, ordered.candidates);
+    assert_eq!(late.preedit, ordered.preedit);
+}
+
+/// A digit on the screen, a further symbol, 億 and the switches keep what the keys gave without the rule.
+#[test]
+fn a_late_medial_leaves_numbers_and_the_switches_alone() {
+    let mut e = app();
+    for (left, keys, expected) in [
+        ("", "2 0 j i 3", "20我"), ("", "2 0 j 0 4", "20萬"), ("", "2 0 u 4", "20億"), ("", "5 0 m 0 6", "50元"), ("", "1 0 m , 4", "10月"),
+        ("", "2 0 2 6 s u 0 6", "2026年"), ("", "9 2 u 0 3", "9點"), ("", "2 0 0 j _", "200屋"), ("第", "2 0 j _", "20屋"),
+        ("", "0 2 j _", "0督"), ("", "1 2 0 j _", "120屋"), ("", "2 8 u 3", "28以"),
+        ("", "s u 3 c l 3 2 0 j _", "你好20屋"), // `2 0` shows as digits behind 你好
+    ] {
+        assert_eq!(screens(&mut e, left, keys).0.last().unwrap(), expected, "{keys} after {left:?}");
+    }
+    e.set_english_raw_preedit(true).unwrap();
+    assert_eq!(&screens(&mut e, "", "2 0 j _").0[2..], ["20j", "端"]);
+    e.set_english_raw_preedit(false).unwrap();
+    e.set_english_reversal_guard(false).unwrap();
+    assert_eq!(screens(&mut e, "", "2 0 j _").0[3], "20屋");
+}
+
 /// A hurried syllable (two keys swapped) that starts on a digit-alphabet key reads as the syllable the person meant, every key's screen included.
 /// Pinned, not wished away: the three at the sentence start that stay numbers (the next test).
 #[test]
@@ -1136,7 +1198,7 @@ fn hurried_syllables_are_read_as_typed_in_order() {
         ("我", ". u 3", vec!["ㄡ", ".ㄧ", "有"], "ㄧㄡˇ"),
         ("", ". w 6", vec![".", ".ㄊ", "頭"], "ㄊㄡˊ"),
         ("", "8 w _", vec!["8", "8ㄊ", "他"], "ㄊㄚ"),
-        ("", "5 / j _", vec!["ㄓ", "ㄓㄥ", "5/ㄨ", "中"], "ㄓㄨㄥ"),
+        ("", "5 / j _", vec!["ㄓ", "ㄓㄥ", "ㄓㄨㄥ", "中"], "ㄓㄨㄥ"),
         ("", "/ 5 4", vec!["/", "/5", "正"], "ㄓㄥˋ"),
         ("", "8 q 6", vec!["8", "8ㄆ", "爬"], "ㄆㄚˊ"),
         ("", "2 i j 6", vec!["ㄉ", "2ㄛ", "2ㄨㄛ", "奪"], "ㄉㄨㄛˊ"),
@@ -1394,8 +1456,16 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
             let script = p.iter().map(|&i| keys[i].as_str()).chain([tone.as_str()]).collect::<Vec<_>>().join(" ");
             e.reset(ResetMode::Discard);
             let (mut reverted, mut compared) = (false, false);
-            for t in script.split_whitespace() {
-                send(&mut e, t);
+            // Two symbols that show as Zhuyin stay together when the third column arrives, whatever keys they sit on.
+            let mut pair = false;
+            for (i, t) in script.split_whitespace().enumerate() {
+                let out = send(&mut e, t);
+                if i == 1 && keys.len() == 3 {
+                    pair = out.preedit.chars().count() == 2 && out.preedit.chars().all(|c| ('ㄅ'..='ㄩ').contains(&c));
+                } else if i == 2 && pair {
+                    assert_eq!(out.preedit, syl.chars().take(3).collect::<String>(), "{script}");
+                    assert!(out.commit.is_empty(), "{script}");
+                }
                 compared |= e.english_reverted() == Some(Revert::Auto);
                 reverted |= e.english_reverted().is_some_and(|r| r != Revert::Auto);
             }
@@ -1529,7 +1599,7 @@ fn reorder_scores_match_the_python_golden() {
 #[test]
 fn late_inputs_in_the_engine_are_the_golden_rows() {
     let late = golden_late();
-    let mut seen = 0;
+    let (mut seen, mut joined) = (0, 0);
     let mut e = app();
     e.set_late_trace(true);
     for (n, r) in late.iter().enumerate() {
@@ -1537,11 +1607,27 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         e.reset(ResetMode::Discard);
         e.take_late_trace();
         e.set_left_context(left);
-        for t in script.split_whitespace() {
-            send(&mut e, &t.replace('␣', "_"));
-        }
+        let steps = run_all(&mut e, &script.replace('␣', "_"));
         let ev = e.take_late_trace();
         let at = format!("late row {n} (script {script})");
+        let early = match script.as_str() {
+            "5 0 j 3" => Some(("ㄓㄨㄢ", "ㄓㄨㄢˇ")),
+            "5 / j ␣" => Some(("ㄓㄨㄥ", "ㄓㄨㄥ")),
+            _ => None,
+        };
+        if let Some((shown, reading)) = early {
+            // The medial joined at its own key ("介音晚到"), so no digit token is left to take back at the closing key. The scorer's row still holds.
+            assert_eq!(steps[2].preedit, shown, "{at}");
+            assert_eq!(e.syllables(), [reading], "{at}");
+            assert!(ev.is_empty(), "{at}: joined before the tone");
+            let got = e.late_decision(&r.ctx, &r.before, &r.keys, &r.pend, r.closing, r.rho, r.rho_sym).unwrap();
+            assert_eq!((got.0, got.1), (r.take, r.merge), "{at}: take, merge");
+            if cfg!(target_vendor = "apple") {
+                assert!(late_is_golden(got.2, r.s_z) && late_is_golden(got.3, r.s_d), "{at}: scores {got:?} vs {:?}", (r.s_z, r.s_d));
+            }
+            joined += 1;
+            continue;
+        }
         assert_eq!(ev.len(), 1, "{at}: one rejoin test");
         let ev = &ev[0];
         assert_eq!((ev.ctx.as_str(), ev.before.as_str(), ev.keys.as_str(), ev.pend.as_str(), ev.closing), (r.ctx.as_str(), r.before.as_str(), r.keys.as_str(), r.pend.as_str(), r.closing), "{at}: inputs");
@@ -1552,7 +1638,8 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         }
         seen += 1;
     }
-    assert!(seen >= 17, "{seen} rows with a script");
+    assert_eq!(joined, 2, "rows that join at the medial");
+    assert!(seen + joined >= 17, "{seen} and {joined} rows with a script");
 }
 
 // ---------- the scores follow the model, the packs and the profile ----------
