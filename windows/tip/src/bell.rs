@@ -39,6 +39,8 @@ static NAMES: Once = Once::new();
 static MESSAGE: AtomicU32 = AtomicU32::new(0);
 /// The registered message for a row that is due; 0 while there is none, and then none is ever posted: the present timer draws.
 static ROW: AtomicU32 = AtomicU32::new(0);
+/// The registered message for an Excel deferred composition end (WIN-EXCEL-DV-1, #719); 0 while there is none.
+static COMMIT: AtomicU32 = AtomicU32::new(0);
 static CLASS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -157,6 +159,9 @@ fn names() -> bool {
         let row: Vec<u16> = IDS.doorbell.encode_utf16().chain("Row".encode_utf16()).chain([0]).collect();
         // SAFETY: `row` ends with a zero.
         ROW.store(unsafe { RegisterWindowMessageW(PCWSTR(row.as_ptr())) }, Ordering::Release);
+        let commit: Vec<u16> = IDS.doorbell.encode_utf16().chain("Commit".encode_utf16()).chain([0]).collect();
+        // SAFETY: `commit` ends with a zero.
+        COMMIT.store(unsafe { RegisterWindowMessageW(PCWSTR(commit.as_ptr())) }, Ordering::Release);
         CLASS.store(class_for(message, &name), Ordering::Release);
     });
     CLASS.load(Ordering::Acquire) != 0
@@ -228,6 +233,25 @@ pub fn post_draw() {
     }
 }
 
+/// Tells this thread's window, if it has one, to finish an Excel deferred `EndComposition` on the next message-loop
+/// turn strictly after `WM_KEYDOWN` returns (WIN-EXCEL-DV-1, #719). Makes no window and touches zero TLS when
+/// `!attempted()`. Returns `true` iff `PostMessageW` succeeded; callers must fall back to immediate flush on `false`.
+pub fn post_commit() -> bool {
+    if !attempted() {
+        return false;
+    }
+    #[cfg(test)]
+    test::TOUCHED.set(true);
+    let message = COMMIT.load(Ordering::Acquire);
+    if let (true, Made::Window(w)) = (message != 0, MADE.get()) {
+        if ours(w) {
+            // SAFETY: this thread's window; nothing is in the message.
+            return unsafe { PostMessageW(Some(w), message, WPARAM(0), LPARAM(0)) }.is_ok();
+        }
+    }
+    false
+}
+
 /// Whether the message being handled was sent from another thread, in whichever way: it comes in the middle of whatever call of the App lets it in, where no
 /// timer and no posted message would. An App that runs its message loop while it handles such a message has our posted ones turned away too; the timers make up for it.
 fn from_another_thread() -> bool {
@@ -262,6 +286,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if row != 0 && msg == row {
                 if !from_another_thread() {
                     crate::tip::draw_rang();
+                }
+                return LRESULT(0);
+            }
+            let commit = COMMIT.load(Ordering::Acquire);
+            if commit != 0 && msg == commit {
+                if !from_another_thread() {
+                    crate::tip::commit_rang();
                 }
                 return LRESULT(0);
             }
@@ -324,6 +355,29 @@ pub(crate) mod test {
     /// The message for a row that is due.
     pub fn row_message() -> u32 {
         ROW.load(Ordering::Acquire)
+    }
+
+    /// The message for an Excel deferred composition end.
+    pub fn commit_message() -> u32 {
+        COMMIT.load(Ordering::Acquire)
+    }
+
+    /// Dispatches one queued `Commit` message to `w` alone (returns `true` iff one was in the queue).
+    pub fn dispatch_commit(w: HWND) -> bool {
+        let message = COMMIT.load(Ordering::Acquire);
+        if message == 0 {
+            return false;
+        }
+        let mut msg = MSG::default();
+        // SAFETY: a window of this thread.
+        unsafe {
+            if PeekMessageW(&mut msg, Some(w), message, message, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+                true
+            } else {
+                false
+            }
+        }
     }
 
     pub fn remember(w: HWND) {
