@@ -1879,6 +1879,17 @@ fn w3_mixed_english_digits_and_run_utf16_forwarding() {
     let o_dig = type_keys(a, "5 0 6 enter");
     check(o_dig.commit == w("506") && o_dig.preedit.is_empty(), "digit layer commits 506");
     engine::release(a);
+
+    // docs/spec/english-mixed.md §7.4: a medial typed behind a visible initial and final stays in the one unfinished syllable.
+    let late = type_keys(a, "2 0 j");
+    check(
+        late.preedit == w("ㄉㄨㄢ") && late.unfinished_span_utf16_start == 0 && late.unfinished_span_utf16_len == 3 && late.commit.is_empty(),
+        "a late medial joins the unfinished syllable",
+    );
+    check(type_keys(a, "space").preedit == w("端"), "Space closes the joined syllable");
+    engine::release(a);
+    check(type_keys(a, "2 0 j i 3").preedit == w("20我"), "another symbol gives the number back");
+    engine::release(a);
 }
 
 /// docs/spec/keys-and-composition.md §9.3: under key scheme 1, the default here, a lone Shift drops the unfinished syllable with English mixing on, as the
