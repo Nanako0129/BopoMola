@@ -108,6 +108,8 @@ test-python:
 	python3 -m unittest tools/test_check_workflow_argv.py
 	# docs/spec/release-and-ci.md §6: the version, the memory figures and the platforms are the same wherever the documentation repeats them.
 	python3 -m unittest tools/test_check_doc_facts.py
+	# docs/spec/lexicon-and-packs.md §1.6: the health check of the lexicon and the packs, on a small lexicon of its own.
+	python3 -m unittest tools/test_check_lexicon.py
 	# LINUX-C9b: offline security regression checks for the Linux GPG-signed APT/DNF repo & GitHub Release pipeline.
 	python3 -m unittest tools/test_linux_release_workflow.py
 	# docs/spec/release-and-ci.md: offline regression checks for ci.yml trusted macOS runner routing.

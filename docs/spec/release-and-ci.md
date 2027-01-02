@@ -185,6 +185,7 @@
   6. 模型建置腳本（`tools/test_build_lm.py`、`tools/test_extra_lexicon.py`）、承接檔（`tools/test_kn_cont.py`）、基準測試工具（`tools/test_bench.py`）、讀音解碼豁免表、KPI 表工具、英文詞表建置、覆蓋詞與讀音、常談署名表、保留集守衛、三元表（`tools/test_build_trigram.py`，需要 numpy venv）、安裝介面宋體子集產生工具（`tools/test_build_setup_font.py`）、Windows 簽章發版管線靜態安全測試（`tools/test_sign_windows_workflow.py`）、Windows 更新清單與 `release.yml` 一致性檢查（`windows/settings/check-feed-body.sh .github/workflows/release.yml` 與 `cargo test --locked -p shanjie-settings --lib updater::`）、PowerShell 7 AST 語法檢查（`pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1 -AstOnly`）、Linux 發版套件庫安全測試（`sqv`＋`tools/test_linux_release_workflow.py`）與動漫迷因詞包建置測試（`tools/test_build_acgmeme_pack.py`）。
 - 如果出現只在 macOS 才成立的 golden，把那一步移回 macOS 的 job。
 - workflow 參數長度檢查（`tools/test_check_workflow_argv.py`）也在這個 job，內容見 §6。
+- 詞庫健檢工具自己的測試（`tools/test_check_lexicon.py`）也在這個 job；正式詞庫的健檢手動跑，內容見 `docs/spec/lexicon-and-packs.md` §1.6。
 
 ### 3.5 `swift`（macOS）
 

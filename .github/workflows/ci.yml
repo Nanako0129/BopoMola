@@ -1985,6 +1985,11 @@ jobs:
       - name: Facts repeated in the documentation, the check itself (Python)
         run: python3 -m unittest tools/test_check_doc_facts.py
 
+      # docs/spec/lexicon-and-packs.md §1.6: every check of the lexicon's health check finds the row that was made wrong, on a small
+      # lexicon of its own. The shipped files are not checked here.
+      - name: Health check of the lexicon and the packs, the check itself (Python)
+        run: python3 -m unittest tools/test_check_lexicon.py
+
       # docs/spec/lexicon-and-packs.md §13: the offline anime meme quotes pack builder (8-pack dedup, control/bidi hygiene,
       # type (c) lexicon rule, byte determinism, and shipped acgmeme-add.tsv/acgmeme.json integrity).
       - name: Anime meme quotes pack builder (Python)
