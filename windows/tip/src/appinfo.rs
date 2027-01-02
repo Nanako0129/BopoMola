@@ -43,10 +43,18 @@ pub struct ProcessInfo {
     pub exe_basename: String,
     /// Whether `exe_basename` is in the Windows terminal list (left context truncated to <= 2 Han).
     pub is_terminal: bool,
+    /// Whether `exe_basename` is Microsoft Excel (`"excel.exe"`), which requires deferred `EndComposition`
+    /// on pure commits so searchable Data Validation dropdowns (`__XLACOOUTER`) filter (WIN-EXCEL-DV-1, #719).
+    pub is_excel: bool,
     /// Whether `exe_basename` is blocked by the privacy gate (password managers).
     pub privacy_blocked: bool,
     /// Canonical lowercase UTF-16 `app_id` sent in `Hello.app_id` (empty if `privacy_blocked`).
     pub hello_app_id: Vec<u16>,
+}
+
+/// Returns `true` iff `exe_basename` (already lowercased ASCII) is Microsoft Excel (`"excel.exe"`).
+pub fn is_excel_basename(exe_basename: &str) -> bool {
+    exe_basename == "excel.exe"
 }
 
 /// Extracts and validates the lowercase ASCII executable basename from a UTF-16 path.
@@ -125,12 +133,14 @@ pub fn build_process_info(module_path_utf16: &[u16], lower_pfn: Option<&str>) ->
     let exe_basename = extract_exe_basename(module_path_utf16)?;
     let privacy_blocked = privacy_gate::is_app_blocked(Some(&exe_basename));
     let is_terminal = leftctx::is_terminal(&exe_basename);
+    let is_excel = is_excel_basename(&exe_basename);
     let hello_app_id = resolve_hello_app_id(Some(&exe_basename), lower_pfn)
         .map(|s| s.encode_utf16().collect())
         .unwrap_or_default();
     Some(ProcessInfo {
         exe_basename,
         is_terminal,
+        is_excel,
         privacy_blocked,
         hello_app_id,
     })
@@ -189,10 +199,26 @@ mod os {
     pub fn hello_app_id() -> Vec<u16> {
         process_info().map_or_else(Vec::new, |info| info.hello_app_id.clone())
     }
+
+    /// Returns `true` iff this process is Microsoft Excel (`excel.exe`), cached via `OnceLock` (zero per-key syscalls).
+    pub fn is_excel() -> bool {
+        #[cfg(test)]
+        if let Some(ov) = TEST_IS_EXCEL.get() {
+            return ov;
+        }
+        process_info().is_some_and(|info| info.is_excel)
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        pub(crate) static TEST_IS_EXCEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
 }
 
 #[cfg(windows)]
-pub use os::{hello_app_id, process_info};
+pub use os::{hello_app_id, is_excel, process_info};
+#[cfg(all(windows, test))]
+pub(crate) use os::TEST_IS_EXCEL;
 
 #[cfg(test)]
 mod tests {
@@ -279,12 +305,22 @@ mod tests {
         let term = build_process_info(&w(r"C:\Program Files\WindowsApps\WindowsTerminal.exe"), None).expect("terminal");
         assert_eq!(term.exe_basename, "windowsterminal.exe");
         assert!(term.is_terminal);
+        assert!(!term.is_excel);
         assert!(!term.privacy_blocked);
         assert_eq!(term.hello_app_id, w("windowsterminal.exe"));
+
+        let xl = build_process_info(&w(r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"), None).expect("excel");
+        assert_eq!(xl.exe_basename, "excel.exe");
+        assert!(xl.is_excel);
+        assert!(!xl.is_terminal);
+        assert!(!xl.privacy_blocked);
+        assert!(!is_excel_basename("excel2.exe"));
+        assert!(!is_excel_basename("winword.exe"));
 
         let pm = build_process_info(&w(r"C:\Program Files\KeePassXC\KeePassXC.exe"), None).expect("pm");
         assert_eq!(pm.exe_basename, "keepassxc.exe");
         assert!(!pm.is_terminal);
+        assert!(!pm.is_excel);
         assert!(pm.privacy_blocked);
         assert!(pm.hello_app_id.is_empty());
     }

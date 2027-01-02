@@ -611,13 +611,51 @@ pub fn insert_spaced_ascii(ec: u32, ctx: &ITfContext, ch: char, last_kind: &mut 
 /// failure says in `ApplyError::wrote` whether the document had already changed, so that a key whose text is in is not also given to the app.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind) -> std::result::Result<bool, ApplyError> {
+    apply_with_defer(ec, ctx, slot, sink, atoms, out, plan, spacing_on, last_kind, None)
+}
+
+/// Like `apply`, with optional `defer_end: Some((deferred_slot, last_preedit))` for `EXCEL.EXE` pure commits
+/// (WIN-EXCEL-DV-1, #719): compares final committed text against in-memory `last_preedit` (strictly zero
+/// `ITfRange::GetText` calls under every privacy verdict), writes `SetText` inside `SYNC_WRITE` only when
+/// the text changed, and stashes `Comp` into `deferred_slot` instead of calling `EndComposition` synchronously.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_with_defer(
+    ec: u32,
+    ctx: &ITfContext,
+    slot: &CompSlot,
+    sink: &ITfCompositionSink,
+    atoms: Atoms,
+    out: &Out,
+    plan: DocEditPlan,
+    spacing_on: bool,
+    last_kind: &mut LastCharKind,
+    defer_end: Option<(&CompSlot, &[u16])>,
+) -> std::result::Result<bool, ApplyError> {
     let wrote = Cell::new(false);
-    apply_steps(ec, ctx, slot, sink, atoms, out, plan, spacing_on, last_kind, &wrote).map_err(|e| ApplyError { hr: e.code().0 as u32, wrote: wrote.get() })
+    apply_steps(ec, ctx, slot, sink, atoms, out, plan, spacing_on, last_kind, &wrote, defer_end).map_err(|e| ApplyError { hr: e.code().0 as u32, wrote: wrote.get() })
+}
+
+/// Pure helper deciding whether a deferred Excel commit can skip `ITfRange::SetText` because the composition
+/// already displays the exact final committed UTF-16 slice (strictly in-memory, zero `GetText` calls).
+pub(crate) fn deferred_commit_matches_preedit(last_preedit: &[u16], final_commit: &[u16]) -> bool {
+    !last_preedit.is_empty() && last_preedit == final_commit
 }
 
 /// The steps of `apply`; `wrote` is set at every change of the document's text that went through.
 #[allow(clippy::too_many_arguments)]
-fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind, wrote: &Cell<bool>) -> Result<bool> {
+fn apply_steps(
+    ec: u32,
+    ctx: &ITfContext,
+    slot: &CompSlot,
+    sink: &ITfCompositionSink,
+    atoms: Atoms,
+    out: &Out,
+    plan: DocEditPlan,
+    spacing_on: bool,
+    last_kind: &mut LastCharKind,
+    wrote: &Cell<bool>,
+    defer_end: Option<(&CompSlot, &[u16])>,
+) -> Result<bool> {
     // Text may go out in front while the rest stays composed (the length limit): what is composed next is still the same composition to the host.
     let (ascii, close_due) = slot.borrow().as_ref().map_or((false, false), |c| (c.ascii.get(), c.close_due.get()));
     if !out.commit.is_empty() {
@@ -646,13 +684,36 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
         };
         match (open, same_ctx_open, open_range) {
             // SAFETY: `c.ctx` verified identical to `ctx`; live range inside edit session `ec`.
-            (Some(c), true, Some(range)) => ending(ec, &c, || unsafe {
-                clear_attr(ec, &c.ctx, &range);
-                range.SetText(ec, 0, &text)?;
-                wrote.set(true);
-                let _ = caret_after(ec, ctx, &range);
-                c.composition.EndComposition(ec)
-            })?,
+            (Some(c), true, Some(range)) => {
+                if let (true, Some((deferred_slot, last_preedit))) = (out.preedit.is_empty(), defer_end) {
+                    // Dispose of any unexpected prior deferred entry on the same context without touching foreign contexts;
+                    // release the `RefCell` borrow strictly before any COM call (`same_com_identity` / `end_composition`).
+                    let old = deferred_slot.borrow_mut().take();
+                    if let Some(old) = old {
+                        if crate::tip::same_com_identity(&old.ctx, ctx) {
+                            let _ = end_composition(ec, &old);
+                        }
+                    }
+                    if !deferred_commit_matches_preedit(last_preedit, &text) {
+                        ending(ec, &c, || unsafe {
+                            range.SetText(ec, 0, &text)?;
+                            wrote.set(true);
+                            Ok(())
+                        })?;
+                    } else {
+                        wrote.set(true);
+                    }
+                    *deferred_slot.borrow_mut() = Some(c);
+                } else {
+                    ending(ec, &c, || unsafe {
+                        clear_attr(ec, &c.ctx, &range);
+                        range.SetText(ec, 0, &text)?;
+                        wrote.set(true);
+                        let _ = caret_after(ec, ctx, &range);
+                        c.composition.EndComposition(ec)
+                    })?;
+                }
+            }
             (stale, same_ctx, _) => {
                 // Best-effort end of a stale composition on `ctx` (never pass `ec` to a foreign context),
                 // then fall back to inserting committed text at the selection so commit text is never lost.
@@ -857,5 +918,17 @@ mod tests {
         let out_off = spaced_commit_or_reset(&commit, false, normal_blocked, &mut off_kind);
         assert_eq!(out_off.as_ref(), commit.as_slice());
         assert_eq!(off_kind, LastCharKind::Unknown);
+    }
+
+    #[test]
+    fn deferred_commit_matches_preedit_checks_non_empty_exact_equality() {
+        let ce: Vec<u16> = "測".encode_utf16().collect();
+        let ce_spaced: Vec<u16> = " 測".encode_utf16().collect();
+        let ce_shi: Vec<u16> = "測試".encode_utf16().collect();
+        assert!(deferred_commit_matches_preedit(&ce, &ce));
+        assert!(!deferred_commit_matches_preedit(&[], &ce));
+        assert!(!deferred_commit_matches_preedit(&[], &[]));
+        assert!(!deferred_commit_matches_preedit(&ce, &ce_spaced));
+        assert!(!deferred_commit_matches_preedit(&ce, &ce_shi));
     }
 }

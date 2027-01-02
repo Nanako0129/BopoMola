@@ -1480,6 +1480,36 @@ pub(crate) fn focus_doc_switched(tracked_same_as_incoming: Option<bool>, prev_ar
     !tracked_same_as_incoming.unwrap_or(false) || prev_arg_differs
 }
 
+/// Pure eligibility predicate for deferring `EndComposition` on a pure commit in `EXCEL.EXE`
+/// (WIN-EXCEL-DV-1, #719) onto an independent Win32 message-loop turn after `WM_KEYDOWN(VK_RETURN)`
+/// returns so Excel's searchable Data Validation dropdown (`__XLACOOUTER`) filters matching items.
+///
+/// Privacy contract: `doc::apply_with_defer` NEVER calls `ITfRange::GetText` under any `ScopeVerdict`;
+/// gating deferral on `!privacy_suppress_cand` excludes `PASSWORD_OR_PIN` / `ES_PASSWORD` dialogs
+/// while remaining active if `EXCEL.EXE` returns `E_FAIL` on `GUID_PROP_INPUTSCOPE` (`FAIL_CLOSED`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_defer_excel_commit(
+    is_excel: bool,
+    active: bool,
+    commit_non_empty: bool,
+    preedit_empty: bool,
+    handled: bool,
+    has_passthrough_char: bool,
+    candidate_selected_neg: bool,
+    privacy_suppress_cand: bool,
+    same_ctx_open_comp: bool,
+) -> bool {
+    is_excel
+        && active
+        && commit_non_empty
+        && preedit_empty
+        && handled
+        && !has_passthrough_char
+        && candidate_selected_neg
+        && !privacy_suppress_cand
+        && same_ctx_open_comp
+}
+
 /// Maximum per-context full-width entries tracked on one UI thread (`WIN-S1-FW-CAPSHIFT-1`, `SEC-02`).
 pub(crate) const FULL_WIDTH_CTXS_MAX: usize = 256;
 
@@ -2616,6 +2646,11 @@ pub struct TextService {
     inertia_timer_armed: Cell<bool>,
     layout_unadvise_timer_armed: Cell<bool>,
     null_focus_armed: Cell<bool>,
+    /// Open Excel composition whose `EndComposition` is deferred to the next message-loop turn (WIN-EXCEL-DV-1, #719).
+    /// Strictly mutually exclusive with `comp`.
+    deferred_end: doc::CompSlot,
+    /// Per-instance guard so disarm/teardown never touches `DEFERRED_END` TLS on untouched/non-Excel/secure threads.
+    deferred_end_armed: Cell<bool>,
     /// Event 114: the numbers of the documents this instance saw focused.
     #[cfg(feature = "timing")]
     focus_docs: RefCell<timing::DocNumbers>,
@@ -2647,6 +2682,73 @@ thread_local! {
     static LAYOUT_UNADVISE_TIMER: RefCell<Option<(usize, ComObject<TextService>)>> = const { RefCell::new(None) };
     /// UI thread one-shot timer (`NULL_FOCUS_GRACE_MS`) for deferred composition teardown on `OnSetFocus(NULL)`.
     static NULL_FOCUS_TIMER: RefCell<Option<(usize, ComObject<TextService>)>> = const { RefCell::new(None) };
+    /// Instance on this UI thread awaiting an Excel deferred `EndComposition` via doorbell `Commit` (WIN-EXCEL-DV-1, #719).
+    static DEFERRED_END: RefCell<Option<ComObject<TextService>>> = const { RefCell::new(None) };
+    /// One-shot Win32 fallback timer ID (`0` when unarmed) armed only if `commit_rang()` arrives while `poll::frames() != 0`.
+    static DEFERRED_END_TIMER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Fallback timer delay (ms) used ONLY when `commit_rang()` fires while a non-session `poll::Frame` is live.
+#[cfg(windows)]
+const DEFERRED_END_FALLBACK_MS: u32 = 10;
+
+#[cfg(windows)]
+fn has_deferred_end_on_thread() -> bool {
+    if !attempted() {
+        return false;
+    }
+    DEFERRED_END
+        .try_with(|cell| {
+            cell.try_borrow().ok().is_some_and(|slot| {
+                slot.as_ref().is_some_and(|svc| {
+                    svc.active.get() && svc.deferred_end.try_borrow().ok().is_some_and(|d| d.is_some())
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn arm_deferred_end_timer() {
+    if DEFERRED_END_TIMER.get() != 0 {
+        return;
+    }
+    // SAFETY: thread timer on the current UI thread; callback wraps body in `guard::run`.
+    let id = unsafe { SetTimer(None, 0, DEFERRED_END_FALLBACK_MS, Some(deferred_end_timer)) };
+    if id != 0 {
+        DEFERRED_END_TIMER.set(id);
+    }
+}
+
+#[cfg(windows)]
+fn kill_deferred_end_timer() {
+    let id = DEFERRED_END_TIMER.replace(0);
+    if id != 0 {
+        // SAFETY: thread timer set by this thread.
+        unsafe {
+            let _ = KillTimer(None, id);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn deferred_end_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
+    guard::run(
+        (),
+        || {
+            // SAFETY: a timer of this thread.
+            unsafe {
+                let _ = KillTimer(None, id);
+            }
+            if DEFERRED_END_TIMER.get() == id {
+                DEFERRED_END_TIMER.set(0);
+            }
+            commit_rang();
+        },
+        || {},
+    );
 }
 
 /// The poll timer (a thread timer: it runs on this UI thread, from the host app's message loop, never inside a key's exchange). A timer whose instance is
@@ -2821,9 +2923,49 @@ pub(crate) fn edit_session_over() {
                 svc.set_timer_for_taskbar();
             }
             post_for_late_row();
+            if poll::frames() == 0 && has_deferred_end_on_thread() {
+                let _ = crate::bell::post_commit();
+            }
         },
         || {},
     );
+}
+
+/// The doorbell's window received the self-posted `Commit` message (WIN-EXCEL-DV-1, #719), or a forged one:
+/// ends the stashed Excel composition strictly outside `WM_KEYDOWN(VK_RETURN)` so Excel triggers `__XLACOOUTER`.
+/// If a non-session `poll::Frame` is live (`poll::frames() != 0`), arms at-most-one 10 ms fallback timer and
+/// keeps `deferred_end` intact. Zero side effects whenever `DEFERRED_END` is empty or `!attempted()`.
+#[cfg(windows)]
+pub(crate) fn commit_rang() {
+    if !attempted() {
+        return;
+    }
+    if poll::frames() != 0 {
+        if has_deferred_end_on_thread() {
+            arm_deferred_end_timer();
+        }
+        return;
+    }
+    let _frame = poll::Frame::enter();
+    #[cfg(feature = "timing")]
+    let _from = doc::trace::from(timing::session_origin::TIMER);
+    let svc = DEFERRED_END.try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take())).ok().flatten();
+    let Some(svc) = svc else {
+        kill_deferred_end_timer();
+        return;
+    };
+    kill_deferred_end_timer();
+    svc.deferred_end_armed.set(false);
+    let comp = svc.deferred_end.try_borrow_mut().ok().and_then(|mut slot| slot.take());
+    if let Some(c) = comp {
+        let tid = svc.tid.get();
+        if svc.active.get() && tid != 0 {
+            doc::end_composition_later(tid, c);
+            svc.sync_openclose_if_idle_ascii();
+        } else {
+            drop(c);
+        }
+    }
 }
 
 /// The doorbell's window of this thread got its message. No instance in `POLLING`: nobody waits for anything.
@@ -3066,6 +3208,8 @@ impl TextService {
             inertia_timer_armed: Cell::new(false),
             layout_unadvise_timer_armed: Cell::new(false),
             null_focus_armed: Cell::new(false),
+            deferred_end: RefCell::new(None),
+            deferred_end_armed: Cell::new(false),
             #[cfg(feature = "timing")]
             focus_docs: RefCell::new(timing::DocNumbers::default()),
             #[cfg(feature = "timing")]
@@ -3279,11 +3423,31 @@ impl TextService {
         spacing_on: bool,
         last_kind: &mut LastCharKind,
     ) -> std::result::Result<bool, ApplyError> {
+        self.apply_doc_with_defer(ec, ctx, sink, atoms, out, spacing_on, last_kind, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_doc_with_defer(
+        &self,
+        ec: u32,
+        ctx: &ITfContext,
+        sink: &ITfCompositionSink,
+        atoms: doc::Atoms,
+        out: &Out,
+        spacing_on: bool,
+        last_kind: &mut LastCharKind,
+        defer_excel_commit: bool,
+    ) -> std::result::Result<bool, ApplyError> {
         if !out.commit.is_empty() || out.preedit.is_empty() {
             self.clear_anchor_cache();
         }
         let plan = self.compute_doc_edit_plan(ctx, out);
-        doc::apply(ec, ctx, &self.comp, sink, atoms, out, plan, spacing_on, last_kind)
+        if defer_excel_commit {
+            let last_pre = self.last_preedit.borrow().0.clone();
+            doc::apply_with_defer(ec, ctx, &self.comp, sink, atoms, out, plan, spacing_on, last_kind, Some((&self.deferred_end, &last_pre)))
+        } else {
+            doc::apply(ec, ctx, &self.comp, sink, atoms, out, plan, spacing_on, last_kind)
+        }
     }
 
     fn doc_mgr_for(&self, ctx: &ITfContext) -> Option<ITfDocumentMgr> {
@@ -4328,6 +4492,131 @@ impl SetAsciiOuterPort for TextService_Impl {
 
 #[cfg(windows)]
 impl TextService_Impl {
+    /// Clears `DEFERRED_END` TLS (and kills `DEFERRED_END_TIMER` iff `self` owned `DEFERRED_END`).
+    /// Strictly zero-TLS when `self.deferred_end_armed` is `false` (`S5-SECURE` / non-Excel / untouched threads).
+    fn disarm_deferred_end_tls(&self) {
+        if !self.deferred_end_armed.replace(false) {
+            return;
+        }
+        mark_timer_tls_touched();
+        let removed_self = DEFERRED_END
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut slot| slot.take_if(|svc| std::ptr::eq::<TextService_Impl>(&**svc, self)))
+                    .is_some()
+            })
+            .unwrap_or(false);
+        if removed_self {
+            kill_deferred_end_timer();
+        }
+    }
+
+    /// Drops `deferred_end` without requesting an edit session (dead contexts: `OnUninitDocumentMgr`, `OnPopContext`,
+    /// and panic cleanup) and disarms TLS/timer if owned.
+    fn drop_deferred_end(&self) {
+        let old = self.deferred_end.try_borrow_mut().ok().and_then(|mut slot| slot.take());
+        self.disarm_deferred_end_tls();
+        drop(old);
+    }
+
+    /// Flushes `deferred_end` asynchronously via `doc::end_composition_later` (or drops if inactive / `tid == 0`)
+    /// and reconciles `OPENCLOSE` for idle `ascii_dims`.
+    fn flush_deferred_end_async(&self) {
+        let comp = self.deferred_end.try_borrow_mut().ok().and_then(|mut slot| slot.take());
+        self.disarm_deferred_end_tls();
+        if let Some(c) = comp {
+            let tid = self.tid.get();
+            if self.active.get() && tid != 0 {
+                doc::end_composition_later(tid, c);
+            } else {
+                drop(c);
+            }
+            self.sync_openclose_if_idle_ascii();
+        }
+    }
+
+    /// Synchronously flushes `deferred_end` before an incoming key or action on the same usable context
+    /// (falling back to `doc::end_composition_later` on `SYNC_WRITE` refusal or foreign/unusable context),
+    /// then reconciles `OPENCLOSE`. Callers must re-check `self.active.get()` afterwards for re-entrant `Deactivate()`.
+    fn flush_deferred_end_sync(&self, incoming_ctx: Option<&ITfContext>) {
+        if self.deferred_end.borrow().is_none() {
+            return;
+        }
+        let comp = self.deferred_end.borrow_mut().take();
+        self.disarm_deferred_end_tls();
+        let Some(c) = comp else { return };
+        let tid = self.tid.get();
+        if !self.active.get() || tid == 0 {
+            drop(c);
+            return;
+        }
+        let can_sync = incoming_ctx.is_some_and(|ctx| same_com_identity(&c.ctx, ctx) && context_usable(ctx));
+        if can_sync {
+            let ctx_c = c.ctx.clone();
+            let c_slot = Rc::new(RefCell::new(Some(c)));
+            let c_job = c_slot.clone();
+            let granted = doc::request_at(session_site::END_COMPOSITION_LATER, &ctx_c, tid, doc::SYNC_WRITE, move |ec| {
+                if let Some(comp) = c_job.borrow_mut().take() {
+                    let _ = doc::end_composition(ec, &comp);
+                }
+                Ok(())
+            });
+            if granted.is_err() {
+                if let Some(leftover) = c_slot.borrow_mut().take() {
+                    let tid2 = self.tid.get();
+                    if self.active.get() && tid2 != 0 {
+                        doc::end_composition_later(tid2, leftover);
+                    } else {
+                        drop(leftover);
+                    }
+                }
+            }
+        } else {
+            doc::end_composition_later(tid, c);
+        }
+        self.sync_openclose_if_idle_ascii();
+    }
+
+    /// Arms the doorbell `Commit` message for a stashed `deferred_end` at the very end of `key_down`.
+    /// Never overwrites another live instance's `DEFERRED_END` entry; degrades to `flush_deferred_end_async`
+    /// whenever `DEFERRED_END` is occupied by another instance or `bell::post_commit()` returns `false`.
+    fn arm_deferred_end(&self) {
+        if !self.active.get() || self.deferred_end.borrow().is_none() {
+            return;
+        }
+        mark_timer_tls_touched();
+        let occupied_by_other = DEFERRED_END
+            .try_with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .is_some_and(|slot| slot.as_ref().is_some_and(|other| !std::ptr::eq::<TextService_Impl>(&**other, self)))
+            })
+            .unwrap_or(true);
+        if occupied_by_other {
+            self.flush_deferred_end_async();
+            return;
+        }
+        let stored = DEFERRED_END
+            .try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    *slot = Some(self.to_object());
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !stored {
+            self.flush_deferred_end_async();
+            return;
+        }
+        self.deferred_end_armed.set(true);
+        if !crate::bell::post_commit() {
+            self.flush_deferred_end_async();
+        }
+    }
+
     /// The layer of a sink method (`poll::Frame`), `None` for an instance that never was activated or is in secure mode: such a one touches no thread-local
     /// (docs/spec/windows-tip.md §3.13). Both flags are asked: `active` alone is false while a deactivation cleans up. It is made outside the panic guard, so
     /// that what is cleaned up after a panic counts as inside; making and dropping it never panics.
@@ -4349,6 +4638,7 @@ impl TextService_Impl {
             self.clear_pending_ctx();
             self.clear_typed_ahead();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
+            self.drop_deferred_end();
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
             self.clear_anchor_cache();
             self.clear_layout_retry();
@@ -4398,6 +4688,7 @@ impl TextService_Impl {
             self.clear_typed_ahead();
             client::reset_after_panic();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
+            self.drop_deferred_end();
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
             self.clear_anchor_cache();
             self.clear_layout_retry();
@@ -7143,7 +7434,18 @@ impl TextService_Impl {
                 return Ok(false);
             }
             if keypad::is_open() {
-                if !self.active.get() || client::blocked() {
+                if !self.active.get() {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return Ok(true);
+                }
+                if self.deferred_end.borrow().is_some() {
+                    self.flush_deferred_end_sync(pic.ok().ok());
+                    if !self.active.get() {
+                        self.close_keypad_and_maybe_resume_cand(false, None);
+                        return Ok(false);
+                    }
+                }
+                if client::blocked() {
                     self.close_keypad_and_maybe_resume_cand(false, None);
                     return Ok(true);
                 }
@@ -7159,7 +7461,19 @@ impl TextService_Impl {
                 }
                 return self.handle_keypad_hotkey_down(&ctx, false);
             }
-            if !self.active.get() || client::blocked() || client::has_pending_key() {
+            if !self.active.get() {
+                self.keypad_hotkey_held.set(None);
+                self.last_char_kind.set(LastCharKind::Unknown);
+                return Ok(false);
+            }
+            if self.deferred_end.borrow().is_some() {
+                self.flush_deferred_end_sync(pic.ok().ok());
+                if !self.active.get() {
+                    self.keypad_hotkey_held.set(None);
+                    return Ok(false);
+                }
+            }
+            if client::blocked() || client::has_pending_key() {
                 self.keypad_hotkey_held.set(None);
                 self.last_char_kind.set(LastCharKind::Unknown);
                 return Ok(false);
@@ -7186,7 +7500,19 @@ impl TextService_Impl {
             return Ok(false);
         }
         self.shift_tap.borrow_mut().interrupt();
-        if !self.active.get() || client::blocked() {
+        if !self.active.get() {
+            self.simplified_hotkey_held.set(None);
+            self.last_char_kind.set(LastCharKind::Unknown);
+            return Ok(false);
+        }
+        if self.deferred_end.borrow().is_some() {
+            self.flush_deferred_end_sync(pic.ok().ok());
+            if !self.active.get() {
+                self.simplified_hotkey_held.set(None);
+                return Ok(false);
+            }
+        }
+        if client::blocked() {
             self.simplified_hotkey_held.set(None);
             self.last_char_kind.set(LastCharKind::Unknown);
             return Ok(false);
@@ -7219,6 +7545,15 @@ impl TextService_Impl {
     /// When `keyboard_open()` is false (Ctrl+Space closed keyboard), executes `REOPEN` back to Chinese (`OPENCLOSE = 1`
     /// and `T_SET_ASCII(false)` if composing, rolling back on `SYNC_WRITE` refusal).
     fn toggle_doc_english_mode(&self, dim: &ITfDocumentMgr, ctx_opt: Option<&ITfContext>) {
+        if !self.active.get() {
+            return;
+        }
+        if self.deferred_end.borrow().is_some() {
+            self.flush_deferred_end_sync(ctx_opt);
+            if !self.active.get() {
+                return;
+            }
+        }
         if should_ignore_langbar_ascii_toggle(self.active.get(), client::blocked(), client::has_pending_key()) {
             return;
         }
@@ -7778,7 +8113,7 @@ impl TextService_Impl {
         if self.in_openclose_change.get() {
             return;
         }
-        if !self.active.get() || self.comp.borrow().is_some() || client::has_pending_key() {
+        if !self.active.get() || self.comp.borrow().is_some() || self.deferred_end.borrow().is_some() || client::has_pending_key() {
             return;
         }
         if self.keyboard_open() && self.focused_dim().is_some_and(|d| self.is_ascii_dim(&d)) {
@@ -7907,6 +8242,7 @@ impl TextService_Impl {
         if let Some(c) = open {
             doc::end_composition_later(self.tid.get(), c);
         }
+        self.flush_deferred_end_async();
         self.cand_closed();
         self.poll_ended();
         self.unadvise_layout_sink();
@@ -8061,6 +8397,12 @@ impl TextService_Impl {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(timing::EV_TEST_INACTIVE);
             return Ok(false);
+        }
+        if self.deferred_end.borrow().is_some() {
+            self.flush_deferred_end_sync(pic.ok().ok());
+            if !self.active.get() {
+                return Ok(false);
+            }
         }
         // §5.4: the three blocks pass every key. With an empty composition the connection is checked further down (and the host
         // started from here when it is missing: explorer asks this first).
@@ -8458,6 +8800,12 @@ impl TextService_Impl {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(timing::EV_KD_INACTIVE);
             return Ok(false);
+        }
+        if self.deferred_end.borrow().is_some() {
+            self.flush_deferred_end_sync(pic.ok().ok());
+            if !self.active.get() {
+                return Ok(false);
+            }
         }
         if blocked_now {
             self.last_char_kind.set(LastCharKind::Unknown);
@@ -8900,6 +9248,16 @@ impl TextService_Impl {
         if on_mark {
             self.eat_repeats_of.set(Some(vk));
         }
+        // WIN-EXCEL-DV-1 (#719): ensure the doorbell message-only window exists in `EXCEL.EXE` BEFORE `SYNC_WRITE`
+        // (strictly outside edit sessions & own windows) even when rerank and prediction are both off.
+        // Re-check `self.active` immediately afterwards BEFORE reading `tid`/`atoms` in case an App's
+        // `CreateWindowExW` hook called `Deactivate()` (or `Deactivate()` + `Activate(new_tid)`).
+        if self.active.get() && appinfo::is_excel() && composing_now && !poll::in_session() && !poll::in_own_window() {
+            crate::bell::ensure();
+            if !self.active.get() {
+                return Ok(false);
+            }
+        }
         let me = ctx_id(&ctx);
         let tid = self.tid.get();
         let atoms = self.atoms();
@@ -9015,7 +9373,20 @@ impl TextService_Impl {
             let adopted_fw = full_width_out_adopted(client::config(), out.config_gen, out.full_width);
             let fw_toggled = adopted_fw.is_some_and(|fw| fw != fw_before);
             let mut kind = svc.last_char_kind.get();
-            match svc.apply_doc(ec, &ctx2, &sink, atoms, &out, spacing_on, &mut kind) {
+            let has_passthrough = passthrough_commit_char(composing_before, &out, vk, raw_mods).is_some();
+            let same_ctx_open_comp = svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2));
+            let defer_excel_commit = should_defer_excel_commit(
+                appinfo::is_excel(),
+                svc.active.get(),
+                !out.commit.is_empty(),
+                out.preedit.is_empty(),
+                out.handled,
+                has_passthrough,
+                out.candidate_selected < 0,
+                privacy.suppress_cand,
+                same_ctx_open_comp,
+            );
+            match svc.apply_doc_with_defer(ec, &ctx2, &sink, atoms, &out, spacing_on, &mut kind, defer_excel_commit) {
                 Ok(hl_applied) => {
                     let eaten = if let Some(ch) = passthrough_commit_char(composing_before, &out, vk, raw_mods) {
                         let res = if spacing_on && kind == LastCharKind::Han && cjk_spacing::strict_ascii_alnum(vk, raw_mods).is_some() {
@@ -9147,13 +9518,14 @@ impl TextService_Impl {
             // Event 3 ends after the window is updated: the DLL's whole share of one key.
             timing::record(timing::EV_KEY, t0, timing::now_us());
             if granted.is_err() {
-                // The job did not finish (a panic in it): same cleanup.
+                // The job did not finish (a panic in it): same cleanup, plus flush any deferred_end BEFORE sync_openclose.
                 self.comp.borrow_mut().take();
                 *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
                 self.last_char_kind.set(LastCharKind::Unknown);
                 client::release(me);
+                self.flush_deferred_end_async();
             }
             let comp_open = granted.is_ok() && self.comp.borrow().is_some();
             self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
@@ -9168,9 +9540,13 @@ impl TextService_Impl {
             self.sync_layout_sink_for_comp();
             self.sync_openclose_if_idle_ascii();
         } else if granted.is_err() {
+            self.flush_deferred_end_async();
             self.sync_layout_sink_for_comp();
         }
         self.sync_langbar_if_simplified_mismatched();
+        if granted.is_ok() {
+            self.arm_deferred_end();
+        }
         Ok(on_mark || (o.eaten && granted.is_ok()))
     }
 
@@ -9196,6 +9572,12 @@ impl TextService_Impl {
             || {
                 if !self.active.get() {
                     return;
+                }
+                if self.deferred_end.borrow().is_some() {
+                    self.flush_deferred_end_sync(None);
+                    if !self.active.get() {
+                        return;
+                    }
                 }
                 if matches!(action, cand::CandAction::Settings) {
                     // Shares the exact single W8-01 `launch_settings()` gate with `ITfFnConfigure::Show`.
@@ -9547,6 +9929,7 @@ impl TextService_Impl {
                 self.clear_typed_ahead();
                 client::reset_after_panic();
                 drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
+                self.drop_deferred_end();
                 let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
@@ -9621,6 +10004,28 @@ impl TextService_Impl {
                 }
                 process_focus_transfer(&mut WinFocusPort(self), Some(ctx_id(&c.ctx)));
                 self.sync_openclose_if_idle_ascii();
+            } else {
+                let deferred = {
+                    let mut slot = self.deferred_end.borrow_mut();
+                    if slot.as_ref().is_some_and(|c| same_com_identity(&c.composition, done)) {
+                        slot.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(c) = deferred {
+                    self.disarm_deferred_end_tls();
+                    // SAFETY: live interfaces inside `ecwrite`; clear underline and move caret past text per §3.8.
+                    unsafe {
+                        if let Ok(range) = done.GetRange() {
+                            if let Ok(p) = c.ctx.GetProperty(&GUID_PROP_ATTRIBUTE) {
+                                let _ = p.Clear(ecwrite, &range);
+                            }
+                            doc::caret_past_text(ecwrite, &c.ctx, &range, None);
+                        }
+                    }
+                    self.sync_openclose_if_idle_ascii();
+                }
             }
             Ok(())
         })
@@ -9740,6 +10145,20 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             if matches_last_focus || matches_focused_dim || matches_layout_doc_mgr {
                 self.close_keypad_and_maybe_resume_cand(false, None);
             }
+            let mut matches_deferred_doc_mgr = false;
+            if let Ok(d) = pdim.ok() {
+                // Clone `ITfContext` and release `deferred_end` borrow strictly before external COM calls.
+                let deferred_ctx = self.deferred_end.borrow().as_ref().map(|c| c.ctx.clone());
+                if let Some(dctx) = deferred_ctx {
+                    // SAFETY: live `ITfContext`; zero `RefCell` borrow held.
+                    matches_deferred_doc_mgr = unsafe { dctx.GetDocumentMgr() }.ok().is_some_and(|dm| same_com_identity(&dm, d));
+                }
+            }
+            if matches_deferred_doc_mgr || (matches_last_focus && self.deferred_end.borrow().is_some()) {
+                // Dead/uninitializing document manager: drop `Comp` directly without requesting an edit session.
+                self.drop_deferred_end();
+                self.sync_openclose_if_idle_ascii();
+            }
             if matches_last_focus {
                 self.clear_null_focus_defer();
                 if self.comp.borrow().is_some()
@@ -9833,6 +10252,9 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 // WIN-PUNCT-KEYPAD-1 (§2.2, `[F7]`): OnSetFocus(NULL) closes keypad immediately without waiting
                 // for NULL_FOCUS_TIMER (and tears down any Suspended Flypy/Pinyin comp so PreserveComp cannot leak it).
                 self.close_keypad_and_maybe_resume_cand(false, None);
+                if self.deferred_end.borrow().is_some() {
+                    self.flush_deferred_end_async();
+                }
                 let has_comp = self.comp.borrow().is_some();
                 let has_pending_ctx = self.pending_ctx.borrow().is_some();
                 if should_defer_null_focus(has_comp, has_pending_ctx) && self.arm_null_focus_timer(NULL_FOCUS_GRACE_MS) {
@@ -9891,6 +10313,16 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 .borrow()
                 .as_ref()
                 .is_some_and(|c| com_identity_key(c) == popped_key);
+            let matches_deferred = self
+                .deferred_end
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| com_identity_key(&c.ctx) == popped_key);
+            if matches_deferred {
+                // Popped context: drop `Comp` directly without requesting an edit session.
+                self.drop_deferred_end();
+                self.sync_openclose_if_idle_ascii();
+            }
             let matches_focused_top = self
                 .focused_dim()
                 // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
@@ -10532,6 +10964,20 @@ mod tests {
         for vk in [0x0D, 0x1B, 0x25, 0x09, 0x08, 0x2E, 0x21, 0x70] {
             assert_eq!(passthrough_commit_char(true, &out, vk, plain), None, "vk {vk:#x}");
         }
+    }
+
+    #[test]
+    fn should_defer_excel_commit_truth_table() {
+        assert!(should_defer_excel_commit(true, true, true, true, true, false, true, false, true));
+        assert!(!should_defer_excel_commit(false, true, true, true, true, false, true, false, true));
+        assert!(!should_defer_excel_commit(true, false, true, true, true, false, true, false, true));
+        assert!(!should_defer_excel_commit(true, true, false, true, true, false, true, false, true));
+        assert!(!should_defer_excel_commit(true, true, true, false, true, false, true, false, true));
+        assert!(!should_defer_excel_commit(true, true, true, true, false, false, true, false, true));
+        assert!(!should_defer_excel_commit(true, true, true, true, true, true, true, false, true));
+        assert!(!should_defer_excel_commit(true, true, true, true, true, false, false, false, true));
+        assert!(!should_defer_excel_commit(true, true, true, true, true, false, true, true, true));
+        assert!(!should_defer_excel_commit(true, true, true, true, true, false, true, false, false));
     }
 
     #[test]
@@ -14135,8 +14581,10 @@ mod tests {
             queued_reads: RefCell<Vec<ITfEditSession>>,
             selection_range: RefCell<Option<ITfRange>>,
             takes_selection: Cell<bool>,
+            set_selection_calls: Cell<u32>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
+            sync_write_err_after_invoke: Cell<bool>,
             async_write_requests: Cell<u32>,
             async_write_mode: Cell<AsyncWriteMode>,
             queued_writes: RefCell<Vec<ITfEditSession>>,
@@ -14144,6 +14592,8 @@ mod tests {
             before_grant: Hook,
             /// Run at the end of every request for a write session, granted or refused, before `RequestEditSession` returns.
             before_return: Hook,
+            /// Optional re-entrancy hook invoked inside `GetDocumentMgr`.
+            on_get_doc_mgr: Hook,
             attr_prop: RefCell<Option<ITfProperty>>,
             /// `takes_edit_sink`: `AdviseSink` takes the probe of event 116 as well (not counted in `advise_count`).
             #[cfg(feature = "timing")]
@@ -14174,13 +14624,16 @@ mod tests {
                     queued_reads: RefCell::new(Vec::new()),
                     selection_range: RefCell::new(None),
                     takes_selection: Cell::new(false),
+                    set_selection_calls: Cell::new(0),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
+                    sync_write_err_after_invoke: Cell::new(false),
                     async_write_requests: Cell::new(0),
                     async_write_mode: Cell::new(AsyncWriteMode::Refused),
                     queued_writes: RefCell::new(Vec::new()),
                     before_grant: RefCell::new(None),
                     before_return: RefCell::new(None),
+                    on_get_doc_mgr: RefCell::new(None),
                     attr_prop: RefCell::new(None),
                     #[cfg(feature = "timing")]
                     takes_edit_sink: Cell::new(false),
@@ -14310,6 +14763,9 @@ mod tests {
                         // SAFETY: live edit session invoked synchronously in test.
                         unsafe { es.DoEditSession(ec)? };
                         run_hook(&self.before_return);
+                        if self.sync_write_err_after_invoke.get() {
+                            return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+                        }
                         return Ok(windows::Win32::Foundation::S_OK);
                     }
                     run_hook(&self.before_return);
@@ -14380,7 +14836,12 @@ mod tests {
                 Ok(())
             }
             fn SetSelection(&self, _ec: u32, _ulcount: u32, _pselection: *const TF_SELECTION) -> Result<()> {
-                if self.takes_selection.get() { Ok(()) } else { Err(Error::from(E_NOTIMPL)) }
+                if self.takes_selection.get() {
+                    self.set_selection_calls.set(self.set_selection_calls.get() + 1);
+                    Ok(())
+                } else {
+                    Err(Error::from(E_NOTIMPL))
+                }
             }
             fn GetStart(&self, _ec: u32) -> Result<ITfRange> {
                 Err(Error::from(E_NOTIMPL))
@@ -14419,6 +14880,7 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn GetDocumentMgr(&self) -> Result<ITfDocumentMgr> {
+                run_hook(&self.on_get_doc_mgr);
                 Ok(self.dim.clone())
             }
             fn CreateRangeBackup(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<ITfRangeBackup> {
@@ -15289,6 +15751,8 @@ mod tests {
         thread_local! {
             /// Every text a `MockRange` of this thread was given.
             static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            /// Count of `MockRange::GetText` calls on this thread (for zero-`GetText` privacy assertions).
+            static GET_TEXT_CALLS: Cell<u32> = const { Cell::new(0) };
             /// Run by every `SetText` of a `MockRange` of this thread, so inside an edit session.
             static IN_SET_TEXT: Hook = const { RefCell::new(None) };
             /// The same for `EndComposition` of a `MockComposition`.
@@ -15297,6 +15761,7 @@ mod tests {
 
         impl windows::Win32::UI::TextServices::ITfRange_Impl for MockRange_Impl {
             fn GetText(&self, _ec: u32, _dwflags: u32, _pchtext: windows_core::PWSTR, _cchmax: u32, pcch: *mut u32) -> Result<()> {
+                GET_TEXT_CALLS.set(GET_TEXT_CALLS.get() + 1);
                 if !pcch.is_null() {
                     // SAFETY: valid out pointer.
                     unsafe { *pcch = 0 };
@@ -19047,6 +19512,7 @@ mod tests {
                 svc.Deactivate().unwrap();
                 assert!(bell_test::window().is_none() && bell_test::windows().is_empty(), "no window on the thread in secure mode");
                 assert!(!bell_test::TOUCHED.get(), "nor any state of one, though the other thread has set the flag of the process");
+                assert_eq!(DEFERRED_END_TIMER.get(), 0, "no deferred end timer on secure thread");
                 // SAFETY: plain query.
                 assert!(unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(of_first as *mut _))) }.as_bool(), "the other thread's is left alone");
             })
@@ -19902,6 +20368,603 @@ mod tests {
             })
             .join()
             .expect("Thread B join");
+        }
+
+        // ---- WIN-EXCEL-DV-1 (#719): deferred Excel EndComposition tests ----
+
+        fn excel_commit_out(commit: &str) -> Out {
+            Out {
+                config_gen: 1,
+                ran: true,
+                core_error: false,
+                took_over: false,
+                handled: true,
+                pending: false,
+                pred_pending: false,
+                full_width: false,
+                commit: commit.encode_utf16().collect(),
+                preedit: Vec::new(),
+                cursor_utf16: 0,
+                candidate_selected: -1,
+                candidate_first: 0,
+                candidate_total: 0,
+                candidate_vertical: 0,
+                candidate_columns: 0,
+                english_run_utf16_start: 0,
+                english_run_utf16_len: 0,
+                active_span_utf16_start: 0,
+                active_span_utf16_len: 0,
+                unfinished_span_utf16_start: 0,
+                unfinished_span_utf16_len: 0,
+                candidate_keys: 0,
+                user_word_marking: false,
+                user_word_result: 0,
+                candidates: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn excel_deferred_commit_skips_end_in_sync_and_ends_on_bell_commit() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rig = ModeRig::new();
+            rig.svc.tid.set(1);
+            let dim = rig.focused_doc();
+            let (ctx_obj, ctx) = composing_in(&rig, &dim, true);
+            rig.svc.sel_open.set(false);
+            ctx_obj.async_write_mode.set(AsyncWriteMode::Now);
+            let sink: ITfCompositionSink = rig.svc.to_interface();
+            let ends = Rc::new(Cell::new(0u32));
+            let ends_hook = ends.clone();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || ends_hook.set(ends_hook.get() + 1))));
+
+            // Case 1: unchanged text (`last_preedit == commit`) skips SetText, makes ZERO GetText calls, defers EndComposition.
+            *rig.svc.last_preedit.borrow_mut() = ("測".encode_utf16().collect(), 1, None);
+            WRITTEN.with_borrow_mut(|w| w.clear());
+            GET_TEXT_CALLS.set(0);
+            let out = excel_commit_out("測");
+            let mut kind = LastCharKind::Unknown;
+            rig.svc.apply_doc_with_defer(1, &ctx, &sink, doc::Atoms::default(), &out, false, &mut kind, true).expect("apply defer");
+            assert_eq!(GET_TEXT_CALLS.get(), 0, "deferred commit must never call ITfRange::GetText");
+            assert!(WRITTEN.with_borrow(|w| w.is_empty()), "unchanged commit skips redundant SetText");
+            assert_eq!(ends.get(), 0, "EndComposition must not run inside SYNC_WRITE");
+            assert!(rig.svc.comp.borrow().is_none() && rig.svc.deferred_end.borrow().is_some());
+
+            // Arm doorbell Commit and dispatch it on a fresh turn -> EndComposition executes once.
+            crate::bell::ensure();
+            assert_ne!(bell_test::commit_message(), 0);
+            rig.svc.arm_deferred_end();
+            let w = bell_test::window().expect("doorbell window");
+            assert!(bell_test::dispatch_commit(w), "Commit message must be posted");
+            assert_eq!(ends.get(), 1, "EndComposition runs once on Commit dispatch");
+            assert!(rig.svc.deferred_end.borrow().is_none() && !rig.svc.deferred_end_armed.get());
+
+            // Case 2: changed text (e.g. CjkSpacing leading space) writes SetText in SYNC_WRITE with zero GetText calls.
+            let (_ctx2_obj, ctx2) = composing_in(&rig, &dim, true);
+            _ctx2_obj.async_write_mode.set(AsyncWriteMode::Now);
+            *rig.svc.last_preedit.borrow_mut() = ("測".encode_utf16().collect(), 1, None);
+            WRITTEN.with_borrow_mut(|w| w.clear());
+            GET_TEXT_CALLS.set(0);
+            let mut kind2 = LastCharKind::Ascii;
+            let ends2 = Rc::new(Cell::new(0u32));
+            let ends2_h = ends2.clone();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || ends2_h.set(ends2_h.get() + 1))));
+            rig.svc.apply_doc_with_defer(1, &ctx2, &sink, doc::Atoms::default(), &out, true, &mut kind2, true).expect("apply defer changed");
+            assert_eq!(GET_TEXT_CALLS.get(), 0, "changed deferred commit must never call ITfRange::GetText");
+            assert_eq!(WRITTEN.with_borrow(|w| w.clone()), vec![" 測".to_string()], "changed text written in SYNC_WRITE");
+            assert_eq!(ends2.get(), 0, "EndComposition still deferred");
+            rig.svc.arm_deferred_end();
+            assert!(bell_test::dispatch_commit(w));
+            assert_eq!(ends2.get(), 1);
+
+            // Case 3: FAIL_CLOSED (`scope_fails = true`), PRIVATE_ONLY (`IS_EMAIL_SMTPEMAILADDRESS`),
+            // and PASSWORD_OR_PIN (`IS_PASSWORD`) privacy & zero-GetText checks.
+            {
+                use windows::Win32::UI::TextServices::{ITfInputScope, IS_EMAIL_SMTPEMAILADDRESS, IS_PASSWORD};
+                // 3a. FAIL_CLOSED: `!suppress_cand`, writes changed text in SYNC_WRITE with ZERO GetText calls, defers EndComposition.
+                let (ctx_fc_obj, ctx_fc) = composing_in(&rig, &dim, true);
+                rig.svc.sel_open.set(false);
+                ctx_fc_obj.scope_fails.set(true);
+                ctx_fc_obj.async_write_mode.set(AsyncWriteMode::Now);
+                // SAFETY: mock context in test.
+                let v_fc = unsafe { crate::privacy_gate::sample_context(1, &ctx_fc, None) };
+                assert_eq!(v_fc, crate::privacy_gate::ScopeVerdict::FAIL_CLOSED);
+                assert!(should_defer_excel_commit(true, true, true, true, true, false, true, v_fc.suppress_cand, true));
+                *rig.svc.last_preedit.borrow_mut() = ("舊".encode_utf16().collect(), 1, None);
+                WRITTEN.with_borrow_mut(|w| w.clear());
+                GET_TEXT_CALLS.set(0);
+                let mut kind_fc = LastCharKind::Ascii;
+                rig.svc.apply_doc_with_defer(1, &ctx_fc, &sink, doc::Atoms::default(), &out, true, &mut kind_fc, true).expect("apply FAIL_CLOSED");
+                assert_eq!(GET_TEXT_CALLS.get(), 0, "FAIL_CLOSED deferred commit must never call GetText");
+                assert_eq!(WRITTEN.with_borrow(|w| w.clone()), vec!["測".to_string()], "FAIL_CLOSED suppresses CjkSpacing space while writing changed text");
+                assert!(rig.svc.deferred_end.borrow().is_some());
+                rig.svc.arm_deferred_end();
+                assert!(bell_test::dispatch_commit(w));
+                assert!(rig.svc.deferred_end.borrow().is_none());
+
+                // 3b. PRIVATE_ONLY (`IS_EMAIL_SMTPEMAILADDRESS`): `!suppress_cand`, zero GetText calls, defers EndComposition.
+                let (ctx_pr_obj, ctx_pr) = composing_in(&rig, &dim, true);
+                rig.svc.sel_open.set(false);
+                *ctx_pr_obj.selection_range.borrow_mut() = Some(ComObject::new(MockRange { ctx: ctx_pr.clone() }).to_interface());
+                let email_scope: IUnknown = ComObject::new(MockInputScope { code: IS_EMAIL_SMTPEMAILADDRESS }).to_interface::<ITfInputScope>().cast().unwrap();
+                *ctx_pr_obj.input_scope_prop.borrow_mut() = Some(ComObject::new(MockReadOnlyProp { ctx: ctx_pr.clone(), scope: email_scope }).to_interface());
+                ctx_pr_obj.async_write_mode.set(AsyncWriteMode::Now);
+                // SAFETY: mock context in test.
+                let v_pr = unsafe { crate::privacy_gate::sample_context(1, &ctx_pr, None) };
+                assert_eq!(v_pr, crate::privacy_gate::ScopeVerdict::PRIVATE_ONLY);
+                assert!(should_defer_excel_commit(true, true, true, true, true, false, true, v_pr.suppress_cand, true));
+                *rig.svc.last_preedit.borrow_mut() = ("測".encode_utf16().collect(), 1, None);
+                WRITTEN.with_borrow_mut(|w| w.clear());
+                GET_TEXT_CALLS.set(0);
+                let mut kind_pr = LastCharKind::Unknown;
+                rig.svc.apply_doc_with_defer(1, &ctx_pr, &sink, doc::Atoms::default(), &out, false, &mut kind_pr, true).expect("apply PRIVATE_ONLY");
+                assert_eq!(GET_TEXT_CALLS.get(), 0, "PRIVATE_ONLY deferred commit must never call GetText");
+                assert!(rig.svc.deferred_end.borrow().is_some());
+                rig.svc.arm_deferred_end();
+                assert!(bell_test::dispatch_commit(w));
+                assert!(rig.svc.deferred_end.borrow().is_none());
+
+                // 3c. PASSWORD_OR_PIN (`IS_PASSWORD`): `suppress_cand == true` -> MUST NOT defer.
+                let (ctx_pw_obj, ctx_pw) = composing_in(&rig, &dim, true);
+                rig.svc.sel_open.set(false);
+                *ctx_pw_obj.selection_range.borrow_mut() = Some(ComObject::new(MockRange { ctx: ctx_pw.clone() }).to_interface());
+                let pw_scope: IUnknown = ComObject::new(MockInputScope { code: IS_PASSWORD }).to_interface::<ITfInputScope>().cast().unwrap();
+                *ctx_pw_obj.input_scope_prop.borrow_mut() = Some(ComObject::new(MockReadOnlyProp { ctx: ctx_pw.clone(), scope: pw_scope }).to_interface());
+                // SAFETY: mock context in test.
+                let v_pw = unsafe { crate::privacy_gate::sample_context(1, &ctx_pw, None) };
+                assert_eq!(v_pw, crate::privacy_gate::ScopeVerdict::PASSWORD_OR_PIN);
+                assert!(!should_defer_excel_commit(true, true, true, true, true, false, true, v_pw.suppress_cand, true));
+            }
+
+            // Case 4 (re-entrancy regression for doc::apply_with_defer): unexpected prior deferred_end on same ctx
+            // whose EndComposition re-entrantly borrows `svc.deferred_end` must NOT panic with BorrowError.
+            {
+                let (ctx_re_obj, ctx_re) = composing_in(&rig, &dim, true);
+                rig.svc.sel_open.set(false);
+                ctx_re_obj.async_write_mode.set(AsyncWriteMode::Now);
+                let prior = rig.svc.comp.borrow_mut().take().unwrap();
+                *rig.svc.deferred_end.borrow_mut() = Some(prior);
+                // Open a second composition on the same `ctx_re`.
+                let range2: ITfRange = ComObject::new(MockRange { ctx: ctx_re.clone() }).to_interface();
+                let comp2: ITfComposition = ComObject::new(MockComposition { range: range2 }).to_interface();
+                *rig.svc.comp.borrow_mut() = Some(Comp::new(comp2, ctx_re.clone()));
+                let svc_re = rig.svc.clone();
+                let ends_re = Rc::new(Cell::new(0u32));
+                let ends_re_h = ends_re.clone();
+                IN_END_COMPOSITION.with(|h| {
+                    *h.borrow_mut() = Some(Rc::new(move || {
+                        // Would panic with BorrowError if `deferred_slot` RefMut stayed live across `end_composition`.
+                        assert!(svc_re.deferred_end.borrow().is_none());
+                        ends_re_h.set(ends_re_h.get() + 1);
+                    }))
+                });
+                *rig.svc.last_preedit.borrow_mut() = ("測".encode_utf16().collect(), 1, None);
+                let mut kind_re = LastCharKind::Unknown;
+                rig.svc.apply_doc_with_defer(1, &ctx_re, &sink, doc::Atoms::default(), &out, false, &mut kind_re, true).expect("re-entrant prior dispose");
+                assert_eq!(ends_re.get(), 1, "prior unexpected deferred_end ended safely without RefCell borrow held");
+                assert!(rig.svc.deferred_end.borrow().is_some());
+                rig.svc.arm_deferred_end();
+                assert!(bell_test::dispatch_commit(w));
+                assert_eq!(ends_re.get(), 2);
+            }
+
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = None);
+            rig.svc.deactivate().unwrap();
+        }
+
+        #[test]
+        fn excel_deferred_commit_fallback_timer_recovers_from_non_session_frame_and_dedups() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rig = ModeRig::new();
+            rig.svc.tid.set(1);
+            let dim = rig.focused_doc();
+            let (ctx_obj, _ctx) = composing_in(&rig, &dim, true);
+            rig.svc.sel_open.set(false);
+            ctx_obj.async_write_mode.set(AsyncWriteMode::Now);
+            let c = rig.svc.comp.borrow_mut().take().unwrap();
+            *rig.svc.deferred_end.borrow_mut() = Some(c);
+            let ends = Rc::new(Cell::new(0u32));
+            let ends_h = ends.clone();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || ends_h.set(ends_h.get() + 1))));
+
+            crate::bell::ensure();
+            rig.svc.arm_deferred_end();
+            // Simulate non-session poll::Frame live when Commit arrives 3 times: must NOT leak timers or drop deferred_end.
+            {
+                let _frame = poll::Frame::enter();
+                commit_rang();
+                let id1 = DEFERRED_END_TIMER.get();
+                assert_ne!(id1, 0, "fallback timer armed when poll::frames() != 0");
+                commit_rang();
+                commit_rang();
+                assert_eq!(DEFERRED_END_TIMER.get(), id1, "repeated Commit while framed must reuse single timer ID");
+                assert!(rig.svc.deferred_end.borrow().is_some());
+                assert_eq!(ends.get(), 0);
+            }
+            // Drop Frame and pump timers -> fallback timer runs commit_rang() and finishes EndComposition cleanly.
+            pump_thread_timers_until(|| ends.get() == 1, 1000);
+            assert_eq!(ends.get(), 1);
+            assert!(rig.svc.deferred_end.borrow().is_none());
+            assert_eq!(DEFERRED_END_TIMER.get(), 0);
+
+            // Deactivated instance in DEFERRED_END drops Comp cleanly without RequestEditSession (tid == 0).
+            let (ctx_dead_obj, _ctx_dead) = composing_in(&rig, &dim, true);
+            rig.svc.sel_open.set(false);
+            let c_dead = rig.svc.comp.borrow_mut().take().unwrap();
+            *rig.svc.deferred_end.borrow_mut() = Some(c_dead);
+            rig.svc.arm_deferred_end();
+            rig.svc.active.set(false);
+            rig.svc.tid.set(0);
+            let req_before = ctx_dead_obj.async_write_requests.get() + ctx_dead_obj.sync_write_requests.get();
+            commit_rang();
+            assert_eq!(
+                ctx_dead_obj.async_write_requests.get() + ctx_dead_obj.sync_write_requests.get(),
+                req_before,
+                "commit_rang on deactivated instance must not call RequestEditSession"
+            );
+            assert!(rig.svc.deferred_end.borrow().is_none());
+
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = None);
+            rig.svc.active.set(true);
+            rig.svc.tid.set(1);
+            rig.svc.deactivate().unwrap();
+        }
+
+        #[test]
+        fn excel_deferred_commit_multi_instance_isolation() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rig1 = ModeRig::new();
+            rig1.svc.tid.set(1);
+            let dim1 = rig1.focused_doc();
+            let (ctx1_obj, _ctx1) = composing_in(&rig1, &dim1, true);
+            rig1.svc.sel_open.set(false);
+            ctx1_obj.async_write_mode.set(AsyncWriteMode::Now);
+            let c1 = rig1.svc.comp.borrow_mut().take().unwrap();
+            *rig1.svc.deferred_end.borrow_mut() = Some(c1);
+
+            let rig2 = ModeRig::new();
+            rig2.svc.tid.set(1);
+            let dim2 = rig2.focused_doc();
+            let (ctx2_obj, _ctx2) = composing_in(&rig2, &dim2, true);
+            rig2.svc.sel_open.set(false);
+            ctx2_obj.async_write_mode.set(AsyncWriteMode::Now);
+            let c2 = rig2.svc.comp.borrow_mut().take().unwrap();
+            *rig2.svc.deferred_end.borrow_mut() = Some(c2);
+
+            crate::bell::ensure();
+            rig1.svc.arm_deferred_end();
+            let timer_id;
+            {
+                let _frame = poll::Frame::enter();
+                commit_rang();
+                timer_id = DEFERRED_END_TIMER.get();
+                assert_ne!(timer_id, 0);
+            }
+            // svc2 must NOT overwrite svc1's DEFERRED_END entry; svc2 falls back to immediate async flush.
+            rig2.svc.arm_deferred_end();
+            assert!(rig2.svc.deferred_end.borrow().is_none(), "svc2 flushed immediately when DEFERRED_END held by svc1");
+            assert!(rig1.svc.deferred_end.borrow().is_some(), "svc1 deferred_end untouched");
+            assert_eq!(DEFERRED_END_TIMER.get(), timer_id, "svc1 fallback timer untouched");
+
+            // Deactivating svc2 must NOT clear svc1's DEFERRED_END or kill svc1's DEFERRED_END_TIMER.
+            rig2.svc.deactivate().unwrap();
+            assert!(rig1.svc.deferred_end.borrow().is_some());
+            assert_eq!(DEFERRED_END_TIMER.get(), timer_id, "svc2.deactivate must not kill svc1's timer");
+
+            // Clean up svc1.
+            rig1.svc.deactivate().unwrap();
+            assert_eq!(DEFERRED_END_TIMER.get(), 0);
+        }
+
+        #[test]
+        fn excel_deferred_commit_early_flush_keyup_noop_and_reentrant_deactivate() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rig = ModeRig::new();
+            rig.svc.tid.set(1);
+            let dim = rig.focused_doc();
+            let (ctx_obj, ctx) = composing_in(&rig, &dim, true);
+            rig.svc.sel_open.set(false);
+            ctx_obj.async_write_mode.set(AsyncWriteMode::Now);
+            let c = rig.svc.comp.borrow_mut().take().unwrap();
+            *rig.svc.deferred_end.borrow_mut() = Some(c);
+            let ends = Rc::new(Cell::new(0u32));
+            let ends_h = ends.clone();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || ends_h.set(ends_h.get() + 1))));
+
+            // KeyUp(VK_RETURN) must NOT flush deferred_end.
+            assert_eq!(rig.svc.OnTestKeyUp(Ref::from(&Some(ctx.clone())), WPARAM(0x0D), LPARAM(0)).unwrap(), FALSE);
+            assert_eq!(rig.svc.OnKeyUp(Ref::from(&Some(ctx.clone())), WPARAM(0x0D), LPARAM(0)).unwrap(), FALSE);
+            assert!(rig.svc.deferred_end.borrow().is_some() && ends.get() == 0, "KeyUp must not prematurely flush");
+
+            // Follow-up OnTestKeyDown flushes synchronously via SYNC_WRITE before deciding pfEaten.
+            assert_eq!(rig.svc.OnTestKeyDown(Ref::from(&Some(ctx.clone())), WPARAM(0x0D), LPARAM(0)).unwrap(), FALSE);
+            assert!(rig.svc.deferred_end.borrow().is_none() && ends.get() == 1, "follow-up key flushed synchronously");
+
+            // Re-entrant Deactivate() inside flush_deferred_end_sync's SYNC_WRITE must abort cleanly with Ok(FALSE).
+            let (ctx2_obj, ctx2) = composing_in(&rig, &dim, true);
+            rig.svc.sel_open.set(false);
+            let c2 = rig.svc.comp.borrow_mut().take().unwrap();
+            *rig.svc.deferred_end.borrow_mut() = Some(c2);
+            let svc_clone = rig.svc.clone();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || { let _ = svc_clone.deactivate(); })));
+            assert_eq!(rig.svc.OnTestKeyDown(Ref::from(&Some(ctx2.clone())), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
+            assert!(!rig.svc.active.get() && rig.svc.tid.get() == 0);
+            assert_eq!(ctx2_obj.sync_write_requests.get(), 1, "no further edit sessions after re-entrant Deactivate");
+
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = None);
+        }
+
+        #[test]
+        fn excel_deferred_commit_teardown_uninit_pop_terminated_and_openclose() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // (a) OnCompositionTerminated on deferred_end clears GUID_PROP_ATTRIBUTE, moves mid-range caret past text,
+            //     does NOT call EndComposition, clears deferred_end & DEFERRED_END TLS, and syncs OPENCLOSE.
+            let rig = ModeRig::new();
+            rig.svc.tid.set(1);
+            let dim = rig.focused_doc();
+            let (ctx_obj, ctx) = composing_in(&rig, &dim, true);
+            rig.svc.sel_open.set(false);
+            rig.svc.add_ascii_dim(&dim);
+            let attr_log = Rc::new(RefCell::new(Vec::new()));
+            *ctx_obj.attr_prop.borrow_mut() = Some(LogProperty(attr_log.clone(), Rc::new(Cell::new(usize::MAX))).into());
+            // Mid-range caret range: IsEmpty == TRUE, CompareStart(START) == 0, CompareStart(END) == -1.
+            #[implement(ITfRange)]
+            struct MidCaretRange {
+                ctx: ITfContext,
+            }
+            impl windows::Win32::UI::TextServices::ITfRange_Impl for MidCaretRange_Impl {
+                fn GetText(&self, _ec: u32, _dwflags: u32, _pchtext: windows_core::PWSTR, _cchmax: u32, pcch: *mut u32) -> Result<()> {
+                    if !pcch.is_null() { unsafe { *pcch = 0 }; }
+                    Ok(())
+                }
+                fn SetText(&self, _ec: u32, _dwflags: u32, _pchtext: &PCWSTR, _cch: i32) -> Result<()> { Ok(()) }
+                fn GetFormattedText(&self, _ec: u32) -> Result<windows::Win32::System::Com::IDataObject> { Err(Error::from(E_NOTIMPL)) }
+                fn GetEmbedded(&self, _ec: u32, _rguidservice: *const GUID, _riid: *const GUID) -> Result<IUnknown> { Err(Error::from(E_NOTIMPL)) }
+                fn InsertEmbedded(&self, _ec: u32, _dwflags: u32, _pdataobject: Ref<'_, windows::Win32::System::Com::IDataObject>) -> Result<()> { Err(Error::from(E_NOTIMPL)) }
+                fn ShiftStart(&self, _ec: u32, cchreq: i32, pcch: *mut i32, _phalt: *const windows::Win32::UI::TextServices::TF_HALTCOND) -> Result<()> {
+                    if !pcch.is_null() { unsafe { *pcch = cchreq }; }
+                    Ok(())
+                }
+                fn ShiftEnd(&self, _ec: u32, cchreq: i32, pcch: *mut i32, _phalt: *const windows::Win32::UI::TextServices::TF_HALTCOND) -> Result<()> {
+                    if !pcch.is_null() { unsafe { *pcch = cchreq }; }
+                    Ok(())
+                }
+                fn ShiftStartToRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> { Ok(()) }
+                fn ShiftEndToRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> { Ok(()) }
+                fn ShiftStartRegion(&self, _ec: u32, _dir: windows::Win32::UI::TextServices::TfShiftDir) -> Result<BOOL> { Ok(FALSE) }
+                fn ShiftEndRegion(&self, _ec: u32, _dir: windows::Win32::UI::TextServices::TfShiftDir) -> Result<BOOL> { Ok(FALSE) }
+                fn IsEmpty(&self, _ec: u32) -> Result<BOOL> { Ok(TRUE) }
+                fn Collapse(&self, _ec: u32, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> { Ok(()) }
+                fn IsEqualStart(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<BOOL> { Ok(FALSE) }
+                fn IsEqualEnd(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<BOOL> { Ok(FALSE) }
+                fn CompareStart(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<i32> {
+                    Ok(if aanchor == windows::Win32::UI::TextServices::TF_ANCHOR_END { -1 } else { 0 })
+                }
+                fn CompareEnd(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<i32> { Ok(0) }
+                fn AdjustForInsert(&self, _ec: u32, _cch: u32) -> Result<BOOL> { Ok(FALSE) }
+                fn GetGravity(&self, _pgstart: *mut windows::Win32::UI::TextServices::TfGravity, _pgend: *mut windows::Win32::UI::TextServices::TfGravity) -> Result<()> { Ok(()) }
+                fn SetGravity(&self, _ec: u32, _gstart: windows::Win32::UI::TextServices::TfGravity, _gend: windows::Win32::UI::TextServices::TfGravity) -> Result<()> { Ok(()) }
+                fn Clone(&self) -> Result<ITfRange> { Ok(ComObject::new(MidCaretRange { ctx: self.ctx.clone() }).to_interface()) }
+                fn GetContext(&self) -> Result<ITfContext> { Ok(self.ctx.clone()) }
+            }
+            ctx_obj.takes_selection.set(true);
+            *ctx_obj.selection_range.borrow_mut() = Some(ComObject::new(MidCaretRange { ctx: ctx.clone() }).to_interface());
+            let c = rig.svc.comp.borrow_mut().take().unwrap();
+            let raw_comp = c.composition.clone();
+            *rig.svc.deferred_end.borrow_mut() = Some(c);
+            crate::bell::ensure();
+            rig.svc.arm_deferred_end();
+            assert!(rig.svc.deferred_end_armed.get() && has_deferred_end_on_thread(), "DEFERRED_END TLS armed before terminate");
+            let ends = Rc::new(Cell::new(0u32));
+            let ends_h = ends.clone();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || ends_h.set(ends_h.get() + 1))));
+
+            // While deferred_end is open, sync_openclose_if_idle_ascii must NOT flip OPENCLOSE yet.
+            rig.svc.sync_openclose_if_idle_ascii();
+            assert_eq!(rig.open.get(), 1, "OPENCLOSE held open while deferred_end is live");
+
+            rig.svc.composition_terminated(7, Ref::from(&Some(raw_comp))).unwrap();
+            assert!(rig.svc.deferred_end.borrow().is_none());
+            assert!(!rig.svc.deferred_end_armed.get() && !has_deferred_end_on_thread(), "DEFERRED_END TLS disarmed on terminate");
+            assert!(DEFERRED_END.with(|c| c.borrow().is_none()), "DEFERRED_END TLS slot emptied directly");
+            assert_eq!(*attr_log.borrow(), vec!["clear"], "GUID_PROP_ATTRIBUTE cleared in composition_terminated");
+            assert_eq!(ctx_obj.set_selection_calls.get(), 1, "mid-range caret moved past text");
+            assert_eq!(ends.get(), 0, "composition_terminated must not call EndComposition");
+            assert_eq!(rig.open.get(), 0, "OPENCLOSE flips to 0 for ascii_dims once deferred_end terminates");
+
+            // (b) OnUninitDocumentMgr with comp == None and deferred_end == Some drops directly (0 RequestEditSession),
+            //     and survives re-entrant `GetDocumentMgr()` mutating `deferred_end` with zero BorrowMutError panic.
+            let rig_u = ModeRig::new();
+            let dim_u = rig_u.focused_doc();
+            let (ctx_u_obj, _ctx_u) = composing_in(&rig_u, &dim_u, true);
+            let cu = rig_u.svc.comp.borrow_mut().take().unwrap();
+            *rig_u.svc.deferred_end.borrow_mut() = Some(cu);
+            let svc_u = rig_u.svc.clone();
+            let reentered = Rc::new(Cell::new(0u32));
+            let reentered_h = reentered.clone();
+            *ctx_u_obj.on_get_doc_mgr.borrow_mut() = Some(Rc::new(move || {
+                // Unguarded `borrow_mut().take()` panics with BorrowMutError (making `OnUninitDocumentMgr` return Err)
+                // if `OnUninitDocumentMgr` still held `self.deferred_end.borrow()` across `GetDocumentMgr()`.
+                assert!(svc_u.deferred_end.borrow_mut().take().is_some(), "deferred_end must be mutably borrowable inside GetDocumentMgr");
+                svc_u.disarm_deferred_end_tls();
+                reentered_h.set(reentered_h.get() + 1);
+            }));
+            let req_u0 = ctx_u_obj.sync_write_requests.get() + ctx_u_obj.async_write_requests.get();
+            rig_u.svc.OnUninitDocumentMgr(Ref::from(&Some(dim_u))).unwrap();
+            assert_eq!(reentered.get(), 1, "on_get_doc_mgr re-entrancy hook must execute once");
+            assert!(rig_u.svc.deferred_end.borrow().is_none());
+            assert_eq!(ctx_u_obj.sync_write_requests.get() + ctx_u_obj.async_write_requests.get(), req_u0);
+
+            // (c) OnPopContext for deferred_end.ctx with comp == None drops directly (0 RequestEditSession).
+            let rig_p = ModeRig::new();
+            let dim_p = rig_p.focused_doc();
+            let (ctx_p_obj, ctx_p) = composing_in(&rig_p, &dim_p, true);
+            let cp = rig_p.svc.comp.borrow_mut().take().unwrap();
+            *rig_p.svc.deferred_end.borrow_mut() = Some(cp);
+            let req_p0 = ctx_p_obj.sync_write_requests.get() + ctx_p_obj.async_write_requests.get();
+            rig_p.svc.OnPopContext(Ref::from(&Some(ctx_p))).unwrap();
+            assert!(rig_p.svc.deferred_end.borrow().is_none());
+            assert_eq!(ctx_p_obj.sync_write_requests.get() + ctx_p_obj.async_write_requests.get(), req_p0);
+
+            // (d) bell::post_commit() returning false (no doorbell window) falls back immediately to async flush.
+            crate::bell::destroy();
+            let rig_f = ModeRig::new();
+            rig_f.svc.tid.set(1);
+            let dim_f = rig_f.focused_doc();
+            let (ctx_f_obj, _ctx_f) = composing_in(&rig_f, &dim_f, true);
+            rig_f.svc.sel_open.set(false);
+            ctx_f_obj.async_write_mode.set(AsyncWriteMode::Now);
+            let cf = rig_f.svc.comp.borrow_mut().take().unwrap();
+            *rig_f.svc.deferred_end.borrow_mut() = Some(cf);
+            rig_f.svc.arm_deferred_end();
+            assert!(rig_f.svc.deferred_end.borrow().is_none() && !rig_f.svc.deferred_end_armed.get());
+            assert_eq!(ctx_f_obj.async_write_requests.get(), 1, "fallback async end_composition ran when post_commit failed");
+
+            // (e) bell::test::AFTER hook calling Deactivate() during key_down's bell::ensure() aborts without SYNC_WRITE.
+            let rig_h = ModeRig::new();
+            rig_h.svc.tid.set(1);
+            let dim_h = rig_h.focused_doc();
+            let (ctx_h_obj, ctx_h) = composing_in(&rig_h, &dim_h, true);
+            rig_h.svc.sel_open.set(false);
+            let svc_h = rig_h.svc.clone();
+            crate::bell::destroy();
+            bell_test::AFTER.with(|h| *h.borrow_mut() = Some(Rc::new(move || { let _ = svc_h.deactivate(); })));
+            appinfo::TEST_IS_EXCEL.set(Some(true));
+            let eaten = rig_h.svc.OnKeyDown(Ref::from(&Some(ctx_h)), WPARAM(0x0D), LPARAM(0)).unwrap();
+            appinfo::TEST_IS_EXCEL.set(None);
+            bell_test::AFTER.with(|h| *h.borrow_mut() = None);
+            assert_eq!(eaten, FALSE);
+            assert!(!rig_h.svc.active.get());
+            assert_eq!(ctx_h_obj.sync_write_requests.get(), 0, "hook-induced Deactivate must abort before SYNC_WRITE");
+
+            // (f) Cross-thread forged SendMessageW(Commit) is rejected by from_another_thread(); deferred_end stays intact.
+            {
+                use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, SendMessageW, MSG, PM_NOREMOVE};
+                let rig_s = ModeRig::new();
+                rig_s.svc.tid.set(1);
+                let dim_s = rig_s.focused_doc();
+                let (ctx_s_obj, _ctx_s) = composing_in(&rig_s, &dim_s, true);
+                rig_s.svc.sel_open.set(false);
+                ctx_s_obj.async_write_mode.set(AsyncWriteMode::Now);
+                let cs = rig_s.svc.comp.borrow_mut().take().unwrap();
+                *rig_s.svc.deferred_end.borrow_mut() = Some(cs);
+                crate::bell::ensure();
+                rig_s.svc.arm_deferred_end();
+                let w = bell_test::window().expect("doorbell window");
+                let commit_msg = bell_test::commit_message();
+                let refused_before = bell_test::REFUSED.get();
+                let to = w.0 as usize;
+                // SAFETY: a window of this thread; PeekMessageW(PM_NOREMOVE) delivers cross-thread SendMessageW
+                // directly to wnd_proc without removing or dispatching the real queued PostMessageW(Commit).
+                let sender = std::thread::spawn(move || unsafe { SendMessageW(HWND(to as *mut _), commit_msg, None, None) }.0);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let mut msg = MSG::default();
+                while !sender.is_finished() && std::time::Instant::now() < until {
+                    // SAFETY: plain peek on this thread's queue.
+                    let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(sender.join().unwrap(), 0);
+                assert_eq!(bell_test::REFUSED.get(), refused_before + 1, "cross-thread SendMessageW(Commit) must be refused");
+                assert!(rig_s.svc.deferred_end.borrow().is_some(), "refused forged Commit must leave deferred_end intact");
+                assert!(bell_test::dispatch_commit(w), "real posted Commit still finishes cleanly");
+                assert!(rig_s.svc.deferred_end.borrow().is_none());
+                rig_s.svc.deactivate().unwrap();
+            }
+
+            // (g) End-to-end OnKeyDown where DoEditSession populates `deferred_end` and RequestEditSession returns Err
+            //     (matching a post-apply panic): `key_down`'s real `granted.is_err()` branch flushes `deferred_end`
+            //     asynchronously and syncs OPENCLOSE to 0 for an `ascii_dims` doc without arming doorbell Commit.
+            {
+                let _lock = client::test_timeouts();
+                let _send = client::test_send_keys();
+                let rig_err = ModeRig::new();
+                rig_err.svc.tid.set(1);
+                let dim_err = rig_err.focused_doc();
+                let (ctx_err_obj, ctx_err) = composing_in(&rig_err, &dim_err, true);
+                rig_err.svc.sel_open.set(false);
+                rig_err.svc.add_ascii_dim(&dim_err);
+                // Mark comp already reconciled to ascii mode so `settle_mode_for_key` does not send `T_SET_ASCII` on seq 1.
+                rig_err.svc.comp.borrow().as_ref().unwrap().ascii.set(true);
+                *rig_err.svc.last_preedit.borrow_mut() = ("測".encode_utf16().collect(), 1, None);
+                ctx_err_obj.async_write_mode.set(AsyncWriteMode::Now);
+                ctx_err_obj.sync_write_err_after_invoke.set(true);
+
+                // Create the mock host pipe strictly AFTER `focused_doc()` so `OnSetFocus` does not consume seq 1.
+                let host = client::test_new_host();
+                let mut out_err = excel_commit_out("測");
+                out_err.config_gen = 0;
+                let frame = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(out_err)).unwrap();
+                host.write_all(&frame, Some(std::time::Instant::now() + std::time::Duration::from_secs(1))).unwrap();
+
+                let ends_err = Rc::new(Cell::new(0u32));
+                let ends_err_h = ends_err.clone();
+                IN_END_COMPOSITION.with(|h| *h.borrow_mut() = Some(Rc::new(move || ends_err_h.set(ends_err_h.get() + 1))));
+
+                appinfo::TEST_IS_EXCEL.set(Some(true));
+                let eaten_err = rig_err.svc.OnKeyDown(Ref::from(&Some(ctx_err)), WPARAM(0x0D), LPARAM(0)).unwrap();
+                appinfo::TEST_IS_EXCEL.set(None);
+
+                assert_eq!(eaten_err, FALSE, "failed edit session does not report eaten");
+                assert!(rig_err.svc.deferred_end.borrow().is_none() && !rig_err.svc.deferred_end_armed.get());
+                assert_eq!(ctx_err_obj.async_write_requests.get(), 1, "key_down granted.is_err() flushed deferred_end async");
+                assert_eq!(ends_err.get(), 1, "deferred composition ended via key_down granted.is_err() flush");
+                assert_eq!(rig_err.open.get(), 0, "OPENCLOSE synced to 0 after key_down granted.is_err() flush");
+                rig_err.svc.deactivate().unwrap();
+                drop(host);
+            }
+
+            // (h) Genuine `client::blocked() == true` (`blocked_now`): OnTestKeyDown flushes `deferred_end`
+            //     synchronously BEFORE the `blocked_now` early return on BOTH Chinese (`!ascii_dims`) and
+            //     `ascii_dims` docs, syncing OPENCLOSE to 0 on `ascii_dims`.
+            {
+                let _lock = client::test_timeouts();
+                // Open the circuit breaker deterministically via two expired-key timeout cycles (ResetBreakerGuard resets on drop).
+                for _ in 0..2 {
+                    let (svc_t, ctx_t_obj, _ctx_t, _host_t) = waiting_service(1);
+                    ctx_t_obj.sync_write_invoke.set(Some(1));
+                    client::test_expire_keys();
+                    svc_t.poll_tick();
+                    svc_t.deactivate().unwrap();
+                }
+                assert!(client::blocked(), "circuit breaker must be open so blocked_now == true");
+
+                // Chinese doc (`!ascii_dims`): normally OnTestKeyDown(VK_A) eats, but `blocked_now` passes through AFTER flush.
+                let rig_zh = ModeRig::new();
+                rig_zh.svc.tid.set(1);
+                let dim_zh = rig_zh.focused_doc();
+                let (ctx_zh_obj, ctx_zh) = composing_in(&rig_zh, &dim_zh, true);
+                rig_zh.svc.sel_open.set(false);
+                let cz = rig_zh.svc.comp.borrow_mut().take().unwrap();
+                *rig_zh.svc.deferred_end.borrow_mut() = Some(cz);
+                let eaten_zh = rig_zh.svc.OnTestKeyDown(Ref::from(&Some(ctx_zh)), WPARAM(0x41), LPARAM(0)).unwrap();
+                assert_eq!(eaten_zh, FALSE, "blocked_now passes through even on Chinese doc");
+                assert!(rig_zh.svc.deferred_end.borrow().is_none(), "deferred_end flushed before blocked_now return");
+                assert_eq!(ctx_zh_obj.sync_write_requests.get(), 1, "flushed synchronously via SYNC_WRITE before blocked_now");
+                rig_zh.svc.deactivate().unwrap();
+
+                // `ascii_dims` doc (`open == 1`): flush also flips OPENCLOSE to 0 before blocked_now passthrough.
+                let rig_b = ModeRig::new();
+                rig_b.svc.tid.set(1);
+                let dim_b = rig_b.focused_doc();
+                let (ctx_b_obj, ctx_b) = composing_in(&rig_b, &dim_b, true);
+                rig_b.svc.sel_open.set(false);
+                rig_b.svc.add_ascii_dim(&dim_b);
+                let cb = rig_b.svc.comp.borrow_mut().take().unwrap();
+                *rig_b.svc.deferred_end.borrow_mut() = Some(cb);
+                let eaten_b = rig_b.svc.OnTestKeyDown(Ref::from(&Some(ctx_b)), WPARAM(0x41), LPARAM(0)).unwrap();
+                assert_eq!(eaten_b, FALSE);
+                assert!(rig_b.svc.deferred_end.borrow().is_none());
+                assert_eq!(ctx_b_obj.sync_write_requests.get(), 1, "flushed synchronously via SYNC_WRITE");
+                assert_eq!(rig_b.open.get(), 0, "OPENCLOSE synced to 0 for ascii_dims before blocked_now passthrough");
+                rig_b.svc.deactivate().unwrap();
+            }
+
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = None);
+            rig.svc.deactivate().unwrap();
+            rig_u.svc.deactivate().unwrap();
+            rig_p.svc.deactivate().unwrap();
+            rig_f.svc.deactivate().unwrap();
+            let _ = ctx_obj;
         }
 
         /// Events 110-112 and 114-116 (docs/spec/windows-tip.md §5.8). The test process has no timing file: `doc::trace::LINES` has the lines.
