@@ -85,6 +85,8 @@ class CheckLexicon(unittest.TestCase):
 
     def test_syllable(self):
         self.assertEqual(self.found({C.BASE: ["ㄑ˙ 啐 -7.0"]}), [("syllable", C.BASE, self.last(C.BASE))])
+        self.assertEqual(self.found({C.BASE: ["好 好 -7.0"]}), [("syllable", C.BASE, self.last(C.BASE))])
+        self.assertEqual(self.found({C.BASE: ["ㄏㄧ ㄏㄧ -7.0"]}), [("syllable", C.BASE, self.last(C.BASE))])
         for reading in ("ㄏㄠˇ-ㄏㄧ", "ㄏㄠˇ-", "-ㄏㄠˇ", "ㄏㄠˇ-hao"):
             with self.subTest(reading=reading):
                 self.assertEqual(self.found({PACK: [f"{reading}\t好好\t-7.0\ta"]})[0], ("syllable", PACK, self.last(PACK)))

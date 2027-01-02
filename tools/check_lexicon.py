@@ -56,6 +56,7 @@ SYLLABLE = re.compile(
     "|[ㄅㄆㄇㄈㄉㄊㄋㄌㄐㄑㄒ]?ㄧ[ㄚㄛㄜㄝㄞㄠㄡㄢㄣㄤㄥ]?"
     "|[ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄓㄔㄕㄖㄗㄘㄙ]?ㄨ[ㄚㄛㄞㄟㄢㄣㄤㄥ]?"
     "|[ㄋㄌㄐㄑㄒ]?ㄩ[ㄝㄢㄣㄥ]?)[ˊˇˋ˙]?")
+BOPOMOFO_SYMBOL = re.compile("[ㄅ-ㄩˊˇˋ˙]")
 NEUTRAL = "˙"
 SANDHI = {"一": ("ㄧ", "ㄧˊ", "ㄧˋ"), "不": ("ㄅㄨˋ", "ㄅㄨˊ")}
 
@@ -215,7 +216,7 @@ class Lexicon:
                     good.update(s for s in syllables if SYLLABLE.fullmatch(s))
                     bad = [s for s in syllables if s not in good]
                     # ㄅ and ˊ by themselves are the entries that type the symbol itself
-                    if bad and row.reading != row.word:
+                    if bad and not (row.reading == row.word and BOPOMOFO_SYMBOL.fullmatch(row.word)):
                         self.add(ERROR, "syllable", path, row.line, f"{' '.join(map(repr, bad))} is not a syllable: {describe(row)}")
                 if len(row.word) != len(syllables):
                     severity, kind = (ERROR, "length") if any(map(is_han, row.word)) else (NOTE, "symbol")
