@@ -9309,10 +9309,16 @@ impl TextService_Impl {
                 .map(|c| c.ctx.clone())
                 .is_some_and(|dctx| same_com_identity(&dctx, &ctx2));
             if deferred_matches {
+                let gen_before_end = svc.activation_gen.get();
                 let old = svc.deferred_end.borrow_mut().take();
                 svc_impl.disarm_deferred_end_tls();
                 if let Some(old) = old {
                     let _ = doc::end_composition(ec, &old);
+                }
+                // Re-check lifecycle after `EndComposition`: if the host re-entrantly deactivated
+                // (or deactivated and reactivated) this TIP, stop before reading context or sending keys.
+                if !svc.active.get() || svc.activation_gen.get() != gen_before_end {
+                    return Ok(());
                 }
             }
             let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
@@ -21124,6 +21130,61 @@ mod tests {
 
             IN_END_COMPOSITION.with(|h| *h.borrow_mut() = None);
             rig.svc.deactivate().unwrap();
+            drop(host);
+        }
+
+        #[test]
+        fn excel_deferred_commit_sync_flush_refused_reentrant_deactivate_during_main_end_stops_key() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _lock = client::test_timeouts();
+            let _send = client::test_send_keys();
+            let rig = ModeRig::new();
+            rig.svc.tid.set(1);
+            let dim = rig.focused_doc();
+            let (ctx_obj, ctx) = composing_in(&rig, &dim, false);
+            rig.svc.sel_open.set(false);
+            *ctx_obj.inserted.borrow_mut() = Some(Vec::new());
+            *ctx_obj.selection_range.borrow_mut() = Some(ComObject::new(MockRange { ctx: ctx.clone() }).to_interface());
+            let old_comp = rig.svc.comp.borrow_mut().take().unwrap();
+            *rig.svc.deferred_end.borrow_mut() = Some(old_comp);
+            crate::bell::ensure();
+            let w = bell_test::window().expect("doorbell window");
+
+            // 1st SYNC_WRITE (`flush_deferred_end_sync`) refused; `before_return` grants 2nd SYNC_WRITE (main key_down).
+            let ctx_for_hook = ctx_obj.clone();
+            *ctx_obj.before_return.borrow_mut() = Some(Rc::new(move || {
+                ctx_for_hook.sync_write_invoke.set(Some(1));
+            }));
+            let host = client::test_new_host();
+            let mut out_new = excel_commit_out("ㄊ");
+            out_new.preedit = "ㄊ".encode_utf16().collect();
+            out_new.config_gen = 0;
+            let frame = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(out_new)).unwrap();
+            host.write_all(&frame, Some(std::time::Instant::now() + std::time::Duration::from_secs(1))).unwrap();
+
+            let ends = Rc::new(Cell::new(0u32));
+            let ends_h = ends.clone();
+            let svc_reenter = rig.svc.clone();
+            IN_END_COMPOSITION.with(|h| {
+                *h.borrow_mut() = Some(Rc::new(move || {
+                    ends_h.set(ends_h.get() + 1);
+                    let _ = svc_reenter.deactivate();
+                }))
+            });
+
+            let eaten = rig.svc.OnKeyDown(Ref::from(&Some(ctx)), WPARAM(0x57), LPARAM(0)).unwrap();
+            IN_END_COMPOSITION.with(|h| *h.borrow_mut() = None);
+            assert_eq!(eaten, FALSE, "re-entrant deactivate during leftover EndComposition stops key handling");
+            assert_eq!(ends.get(), 1);
+            assert!(!rig.svc.active.get());
+            assert!(rig.svc.comp.borrow().is_none(), "no new composition created after deactivate");
+            assert!(rig.svc.deferred_end.borrow().is_none());
+            assert_eq!(
+                ctx_obj.inserted.borrow().as_deref(),
+                Some(&[][..]),
+                "no key sent or text written after re-entrant deactivate"
+            );
+            let _ = bell_test::dispatch_commit(w);
             drop(host);
         }
 
