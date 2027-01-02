@@ -9,12 +9,13 @@
 It reads the base, the three core layers and every data/packs/*-add.tsv, and changes nothing.
 
 Errors (the row is wrong, or a common word became hard to type):
-  format       wrong number of fields, an empty reading, word or tag, or a missing file
-  score        not a finite number
+  format       wrong number of fields, an empty reading, word or tag, a `colloq` row in a pack, or a missing file
+  score        not a finite plain ASCII number (rejects underscores, full-width digits and surrounding spaces like Rust `f64`)
   syllable     not a Bopomofo syllable
   length       a word of Chinese characters with another number of syllables than characters
-  duplicate    the same (reading, word) twice in a file, in two core layers, or in a pack and a core layer. Two packs may share a row:
-               the engine keeps the first. The `colloq` rows are kept apart by the engine and are not compared.
+  duplicate    the same (reading, word) twice in a file, in two core layers, in a pack and a core layer, or in two packs when either row is
+               tagged `manual`. Two packs may share an ordinary row: the engine keeps the first. Core `colloq` rows are kept apart by the
+               engine and are not compared.
   orphan       a syllable with a tone that no single character of the core lexicon has: nobody types it for the characters of this word
   common-char  a character of COMMON_CHARS is not on the first page (PAGE_SIZE) of its main reading
   common-word  a word of COMMON_WORDS is not in the base, or scores below its two characters one by one
@@ -164,7 +165,7 @@ class Lexicon:
         self.by_reading: dict[str, list[tuple[float, str]]] = collections.defaultdict(list)
         for path in (BASE, *LAYERS):
             for row in self.rows[path]:
-                if len(row.word) == 1 and "-" not in (reading := row.reading):
+                if row.tag != "colloq" and len(row.word) == 1 and "-" not in (reading := row.reading):
                     self.single[row.word][reading] = max(row.score, self.single[row.word].get(reading, -math.inf))
                     self.by_reading[reading].append((row.score, row.word))
         self.check_rows()
@@ -194,7 +195,9 @@ class Lexicon:
                 self.add(ERROR, "format", path, number, f"expected {fields} fields, none of them empty: {line!r}")
                 continue
             try:
-                score = float(parts[2])
+                raw = parts[2]
+                plain = raw.isascii() and "_" not in raw and raw == raw.strip()
+                score = float(raw) if plain else math.nan
             except ValueError:
                 score = math.nan
             if not math.isfinite(score):
@@ -220,10 +223,15 @@ class Lexicon:
 
     def check_duplicates(self) -> None:
         core: dict[str, dict[tuple[str, str], int]] = {}  # {file: {(reading, word): line}}
+        pack_first: dict[tuple[str, str], tuple[str, int]] = {}  # {(reading, word): (first pack, line)}
+        pack_manual: dict[tuple[str, str], tuple[str, int]] = {}  # {(reading, word): (first manual pack, line)}
         for path, rows in self.rows.items():
+            is_core = path == BASE or path in LAYERS
             own: dict[tuple[str, str], int] = {}
             for row in rows:
                 if row.tag == "colloq":
+                    if not is_core:
+                        self.add(ERROR, "format", path, row.line, f"colloq rows are not allowed in a pack: {describe(row)}")
                     continue
                 key = (row.reading, row.word)
                 first = next((f"{where}:{seen[key]}" for where, seen in core.items() if key in seen), None) if core else None
@@ -231,7 +239,14 @@ class Lexicon:
                     self.add(ERROR, "duplicate", path, row.line, f"{describe(row)} is also {first or f'{path}:{own[key]}'}")
                 else:
                     own[key] = row.line
-            if path == BASE or path in LAYERS:
+                    if not is_core:
+                        conflict = pack_first.get(key) if row.tag == "manual" else pack_manual.get(key)
+                        if conflict is not None:
+                            self.add(ERROR, "duplicate", path, row.line, f"{describe(row)} is also {conflict[0]}:{conflict[1]} (manual rows are not deduplicated across packs)")
+                        pack_first.setdefault(key, (path, row.line))
+                        if row.tag == "manual":
+                            pack_manual.setdefault(key, (path, row.line))
+            if is_core:
                 core[path] = own
 
     def check_readings(self) -> None:

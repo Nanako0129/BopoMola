@@ -69,10 +69,13 @@ class CheckLexicon(unittest.TestCase):
         self.assertIn(("format", C.BASE, 0), self.found(replace={C.BASE: None}))
 
     def test_score(self):
-        for score in ("nan", "inf", "-inf", "high"):
+        for score in ("nan", "inf", "-inf", "high", "-7_0", "-７.０"):
             for path, row in ((C.BASE, f"ㄏㄠˇ-ㄏㄠˇ 好好 {score}"), (PACK, f"ㄏㄠˇ-ㄏㄠˇ\t好好\t{score}\ta")):
                 with self.subTest(path=path, score=score):
                     self.assertEqual(self.found({path: [row]}), [("score", path, self.last(path))])
+        for score in (" -7.0", "-7.0 "):
+            with self.subTest(path=PACK, score=score):
+                self.assertEqual(self.found({PACK: [f"ㄏㄠˇ-ㄏㄠˇ\t好好\t{score}\ta"]}), [("score", PACK, self.last(PACK))])
 
     def test_syllable_pattern(self):
         for good in "ㄓ ㄙˋ ㄦˊ ㄝˋ ㄧ ㄨˇ ㄩˊ ㄅㄚ ㄋㄜ˙ ㄍㄨㄤˇ ㄐㄩㄥˇ ㄌㄩㄢˊ ㄅㄧㄤˊ ㄧㄜˋ ㄨㄥ ㄧㄞˊ ㄣ˙".split():
@@ -114,6 +117,11 @@ class CheckLexicon(unittest.TestCase):
         self.assertEqual(self.found({NAMES: GOOD[OVERLAY]}), [("duplicate", NAMES, 2)])
         self.assertEqual(self.found({PACK_B: GOOD[PACK]}), [])  # two packs: the engine keeps the first
         self.assertEqual(self.found({SANDHI: ["ㄏㄠˇ-ㄖㄣˊ\t好人\t-9.0\tcolloq"]}), [])
+        self.assertEqual(self.found({PACK: ["ㄏㄠˇ-ㄏㄠˇ\t好好\t-9.0\tcolloq"]}), [("format", PACK, self.last(PACK))])
+        # Cross-pack duplicate with `manual` on either side fails (engine dedupe skips `manual`, causing OverlayDuplicate).
+        self.assertEqual(self.found({PACK_B: ["ㄖㄣˊ-ㄖㄣˊ-ㄏㄠˇ\t人人好\t-7.0\tmanual"]}), [("duplicate", PACK_B, 1)])
+        self.assertEqual(self.found(replace={PACK: ["ㄖㄣˊ-ㄖㄣˊ-ㄏㄠˇ\t人人好\t-7.0\tmanual"]}, extra={PACK_B: ["ㄖㄣˊ-ㄖㄣˊ-ㄏㄠˇ\t人人好\t-7.0\tb"]}), [("duplicate", PACK_B, 1)])
+        self.assertEqual(self.found(replace={PACK: ["ㄖㄣˊ-ㄖㄣˊ-ㄏㄠˇ\t人人好\t-7.0\tmanual"]}, extra={PACK_B: ["ㄖㄣˊ-ㄖㄣˊ-ㄏㄠˇ\t人人好\t-7.0\tmanual"]}), [("duplicate", PACK_B, 1)])
 
     def test_the_duplicate_names_the_first_row(self):
         finding = next(f for f in lexicon({PACK: ["ㄏㄠˇ-ㄖㄣˊ\t好人\t-7.0\ta"]}).findings if f.kind == "duplicate")
@@ -135,6 +143,7 @@ class CheckLexicon(unittest.TestCase):
         for path in C.LAYERS:
             self.assertEqual(self.found({**word, path: ["ㄏㄣ\t很\t-7.0\tx"]}), [], path)
         self.assertEqual(self.found({**word, PACK: ["ㄏㄣ\t很\t-7.0\tx"]}), [("orphan", C.BASE, self.last(C.BASE)), ("orphan", PACK, 2)])  # a pack can be off
+        self.assertEqual(self.found({**word, SANDHI: ["ㄏㄣ\t很\t-7.0\tcolloq"]}), [("orphan", C.BASE, self.last(C.BASE)), ("orphan", SANDHI, 2)])  # colloq is kept apart from ordinary single-char entries
 
     def test_neutral_orphan_is_a_note(self):
         rows = {C.BASE: ["ㄖㄣˊ-ㄉㄤ˙ 人人 -7.0"]}
