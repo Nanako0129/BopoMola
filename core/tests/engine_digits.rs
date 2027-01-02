@@ -880,6 +880,34 @@ fn review_p3_3_the_learning_key_of_an_item_after_buffered_digits() {
     assert!(buffered.iter().all(|c| !c.starts_with("下午")), "the word before the digits is not the key: {buffered:?}");
 }
 
+/// docs/spec/english-mixed.md §7.4 "日期": the slash of a date is not ㄥ, also when the year has already left the buffer.
+#[test]
+fn a_slash_in_a_date_stays_numeric_across_buffer_flushes() {
+    let mut e = app();
+    for date in ["2026/12/30", "2026/1/4", "2026/2/3", "2024/05/31", "2024/02/29", "12/30", "01/05", "11/4", "2026-12-30", "2026.12.30"] {
+        let script = date.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+        for left in ["", "我", "第", "在"] {
+            let (pre, sent) = screens(&mut e, left, &format!("{script} Enter"));
+            assert_eq!(pre[date.len() - 1], date, "after {left:?}");
+            assert_eq!(sent, date, "after {left:?}");
+        }
+        let (_, sent) = screens(&mut e, "", &format!("{script} BS {} Enter", date.chars().last().unwrap()));
+        assert_eq!(sent, date, "the last key again after Backspace");
+    }
+}
+
+/// What is no date keeps the scores' choice: one digit before the slash, a month out of range.
+#[test]
+fn a_slash_outside_a_date_is_still_a_final() {
+    let mut e = app();
+    for (left, keys, last) in [
+        ("", "2 / 3", "等"), ("", "2 / 4", "鄧"), ("", "5 / 4", "正"), ("", "5 / j _", "中"), ("", "1 / 4", "泵"),
+        ("", "2 2 / 3", "2等"), ("第", "2 2 / 3", "2等"), ("", "1 5 / 4", "1正"),
+    ] {
+        assert_eq!(screens(&mut e, left, keys).0.last().unwrap(), last, "{keys} after {left:?}");
+    }
+}
+
 /// ↑ is not in docs/spec/english-mixed.md §7.4's list of boundary keys; behind an unfinished syllable it changes nothing today, so it changes nothing in a run.
 #[test]
 fn review_p4_1_up_does_nothing_in_a_run() {
