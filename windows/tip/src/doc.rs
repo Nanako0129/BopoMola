@@ -614,10 +614,12 @@ pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSi
     apply_with_defer(ec, ctx, slot, sink, atoms, out, plan, spacing_on, last_kind, None)
 }
 
-/// Like `apply`, with optional `defer_end: Some((deferred_slot, last_preedit))` for `EXCEL.EXE` pure commits
-/// (WIN-EXCEL-DV-1, #719): compares final committed text against in-memory `last_preedit` (strictly zero
-/// `ITfRange::GetText` calls under every privacy verdict), writes `SetText` inside `SYNC_WRITE` only when
-/// the text changed, and stashes `Comp` into `deferred_slot` instead of calling `EndComposition` synchronously.
+/// Like `apply`, with optional `defer_end: Some((deferred_slot, last_preedit, activation_gen, expected_gen))`
+/// for `EXCEL.EXE` pure commits (WIN-EXCEL-DV-1, #719): compares final committed text against in-memory
+/// `last_preedit` (strictly zero `ITfRange::GetText` calls under every privacy verdict), writes `SetText`
+/// inside `SYNC_WRITE` only when the text changed, and stashes `Comp` into `deferred_slot` instead of calling
+/// `EndComposition` synchronously — unless `activation_gen` advanced during `SetText` (re-entrant `Deactivate`
+/// or `Deactivate`+`Activate`), in which case `Comp` is ended immediately with `ec`.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_with_defer(
     ec: u32,
@@ -629,7 +631,7 @@ pub fn apply_with_defer(
     plan: DocEditPlan,
     spacing_on: bool,
     last_kind: &mut LastCharKind,
-    defer_end: Option<(&CompSlot, &[u16])>,
+    defer_end: Option<(&CompSlot, &[u16], &Cell<u64>, u64)>,
 ) -> std::result::Result<bool, ApplyError> {
     let wrote = Cell::new(false);
     apply_steps(ec, ctx, slot, sink, atoms, out, plan, spacing_on, last_kind, &wrote, defer_end).map_err(|e| ApplyError { hr: e.code().0 as u32, wrote: wrote.get() })
@@ -654,7 +656,7 @@ fn apply_steps(
     spacing_on: bool,
     last_kind: &mut LastCharKind,
     wrote: &Cell<bool>,
-    defer_end: Option<(&CompSlot, &[u16])>,
+    defer_end: Option<(&CompSlot, &[u16], &Cell<u64>, u64)>,
 ) -> Result<bool> {
     // Text may go out in front while the rest stays composed (the length limit): what is composed next is still the same composition to the host.
     let (ascii, close_due) = slot.borrow().as_ref().map_or((false, false), |c| (c.ascii.get(), c.close_due.get()));
@@ -685,7 +687,7 @@ fn apply_steps(
         match (open, same_ctx_open, open_range) {
             // SAFETY: `c.ctx` verified identical to `ctx`; live range inside edit session `ec`.
             (Some(c), true, Some(range)) => {
-                if let (true, Some((deferred_slot, last_preedit))) = (out.preedit.is_empty(), defer_end) {
+                if let (true, Some((deferred_slot, last_preedit, activation_gen, expected_gen))) = (out.preedit.is_empty(), defer_end) {
                     // Dispose of any unexpected prior deferred entry on the same context without touching foreign contexts;
                     // release the `RefCell` borrow strictly before any COM call (`same_com_identity` / `end_composition`).
                     let old = deferred_slot.borrow_mut().take();
@@ -703,7 +705,13 @@ fn apply_steps(
                     } else {
                         wrote.set(true);
                     }
-                    *deferred_slot.borrow_mut() = Some(c);
+                    if activation_gen.get() == expected_gen {
+                        *deferred_slot.borrow_mut() = Some(c);
+                    } else {
+                        // Host re-entrantly called `Deactivate()` (or `Deactivate()` + `Activate()`) during `SetText`:
+                        // end `c` immediately with the active `ec` instead of stranding an unscheduled composition.
+                        let _ = end_composition(ec, &c);
+                    }
                 } else {
                     ending(ec, &c, || unsafe {
                         clear_attr(ec, &c.ctx, &range);
